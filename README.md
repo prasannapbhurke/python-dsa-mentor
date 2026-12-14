@@ -7,6 +7,7 @@
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/CustomTkinter-6.0-1F6AA5?style=for-the-badge)
 ![Pytest](https://img.shields.io/badge/Pytest-Verified-0A9EDC?style=for-the-badge&logo=pytest&logoColor=white)
+![CI](https://github.com/prasannapbhurke/python-dsa-mentor/actions/workflows/tests.yml/badge.svg)
 
 [Overview](#project-overview) • [Features](#key-features) • [Architecture](#system-architecture) • [Installation](#installation-and-setup) • [Usage](#usage-guide) • [Structure](#project-structure)
 

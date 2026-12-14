@@ -19,6 +19,7 @@ from .curriculum import (
     get_topics_for_phase,
     search_lessons,
 )
+from .custom_problems import CustomProblemStore
 from .exporter import auto_push_to_github, export_portfolio
 from .progress import ProgressStore
 from .reviewer import review_code
@@ -68,7 +69,9 @@ class DSAMentorApp(ctk.CTk):
         self.minsize(1100, 720)
 
         self.store = ProgressStore()
-        self.lessons_by_id: Dict[str, Lesson] = {l.id: l for l in LESSONS}
+        self.custom_store = CustomProblemStore()
+        self.all_lessons: List[Lesson] = list(LESSONS) + list(self.custom_store.lessons)
+        self.lessons_by_id: Dict[str, Lesson] = {l.id: l for l in self.all_lessons}
         self.phases_by_id: Dict[str, Phase] = {p.id: p for p in PHASES}
         self.topics_by_id: Dict[str, Topic] = {t.id: t for t in TOPICS}
 
@@ -211,9 +214,14 @@ class DSAMentorApp(ctk.CTk):
         ctk.CTkLabel(filter_row, text="Level:", font=ctk.CTkFont(size=11)).grid(row=0, column=0, padx=(0, 6))
         self.diff_filter = ctk.CTkOptionMenu(
             filter_row, values=["All", "Beginner", "Easy", "Medium"],
-            width=110, command=lambda _v: self._render_program_list()
+            width=95, command=lambda _v: self._render_program_list()
         )
         self.diff_filter.grid(row=0, column=1, sticky="ew")
+
+        ctk.CTkButton(
+            filter_row, text="+ Add", width=55, fg_color="#2B6CB0",
+            command=self._open_add_problem_dialog
+        ).grid(row=0, column=2, padx=(6, 0))
 
         self.search_var = tk.StringVar()
         self.search_entry = ctk.CTkEntry(
@@ -597,11 +605,14 @@ class DSAMentorApp(ctk.CTk):
         self.lesson_buttons.clear()
 
         diff = self.diff_filter.get()
-        query = self.search_var.get().strip()
+        query = self.search_var.get().strip().lower()
         if query:
-            items = search_lessons(query)
+            items = [
+                l for l in self.all_lessons
+                if query in l.title.lower() or query in l.concept.lower()
+            ]
         else:
-            items = get_lessons_for_topic(self.selected_topic_id)
+            items = [l for l in self.all_lessons if l.topic_id == self.selected_topic_id]
 
         if diff != "All":
             items = [l for l in items if l.difficulty == diff]
@@ -628,7 +639,7 @@ class DSAMentorApp(ctk.CTk):
             btn.grid(row=row_idx, column=0, padx=4, pady=2, sticky="ew")
             self.lesson_buttons[lesson.id] = btn
 
-        total = len(LESSONS)
+        total = len(self.all_lessons)
         done = len(self.store.completed_lessons.intersection(self.lessons_by_id.keys()))
         self.progress_label.configure(text=f"Overall: {done} / {total} programs")
         self.progress_bar.set(done / total if total else 0)
@@ -822,6 +833,65 @@ class DSAMentorApp(ctk.CTk):
                 if r.stderr:
                     lines.append(f"  Error:    {r.stderr}")
         self._set_readonly_text(self.console_box, "\n".join(lines))
+
+    def _open_add_problem_dialog(self) -> None:
+        """Open a modal dialog to create a custom practice problem."""
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Add Custom DSA Problem")
+        dlg.geometry("520x580")
+        dlg.grab_set()
+        dlg.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(dlg, text="Problem Title:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(12, 2))
+        title_entry = ctk.CTkEntry(dlg, placeholder_text="e.g. Two Sum II")
+        title_entry.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="Difficulty:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        diff_menu = ctk.CTkOptionMenu(dlg, values=["Beginner", "Easy", "Medium"])
+        diff_menu.set("Easy")
+        diff_menu.pack(anchor="w", padx=16)
+
+        ctk.CTkLabel(dlg, text="Problem Description:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        prob_box = ctk.CTkTextbox(dlg, height=90)
+        prob_box.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="Starter Code:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        start_box = ctk.CTkTextbox(dlg, height=70, font=ctk.CTkFont(family="Consolas", size=12))
+        start_box.insert("1.0", "# Read input and print answer\n")
+        start_box.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="Test Input (stdin):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        in_box = ctk.CTkTextbox(dlg, height=55, font=ctk.CTkFont(family="Consolas", size=12))
+        in_box.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="Expected Output (stdout):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        out_box = ctk.CTkTextbox(dlg, height=55, font=ctk.CTkFont(family="Consolas", size=12))
+        out_box.pack(fill="x", padx=16)
+
+        err_lbl = ctk.CTkLabel(dlg, text="", text_color="#FC8181")
+        err_lbl.pack(anchor="w", padx=16, pady=(4, 0))
+
+        def _save_custom() -> None:
+            t = title_entry.get().strip()
+            p = prob_box.get("1.0", "end-1c").strip()
+            exp = out_box.get("1.0", "end-1c").strip()
+            if not t or not p or not exp:
+                err_lbl.configure(text="Title, Description, and Expected Output are required.")
+                return
+            lesson = self.custom_store.add_problem(
+                title=t,
+                difficulty=diff_menu.get(),
+                problem=p,
+                starter_code=start_box.get("1.0", "end-1c"),
+                stdin_text=in_box.get("1.0", "end-1c"),
+                expected_text=exp,
+            )
+            self.all_lessons.append(lesson)
+            self.lessons_by_id[lesson.id] = lesson
+            self.load_lesson(lesson.id)
+            dlg.destroy()
+
+        ctk.CTkButton(dlg, text="Save Problem", fg_color="#2F855A", command=_save_custom).pack(pady=12)
 
     def _export_portfolio(self) -> None:
         count, out_dir = export_portfolio(self.store)

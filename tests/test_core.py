@@ -10,6 +10,7 @@ from dsa_mentor.curriculum import (
     get_topics_for_phase,
     search_lessons,
 )
+from dsa_mentor.custom_problems import CustomProblemStore
 from dsa_mentor.exporter import auto_push_to_github, export_portfolio
 from dsa_mentor.progress import ProgressStore
 from dsa_mentor.reviewer import review_code
@@ -21,7 +22,7 @@ from dsa_mentor.tracer import trace_python_code
 def test_curriculum_structure_is_complete_and_sequential() -> None:
     """Verify all 7 phases, 23 topics, and 328 numbered programs are present."""
     assert len(PHASES) == 7
-    assert len(TOPICS) == 23
+    assert len(TOPICS) == 24
     assert len(LESSONS) == 328
     assert [l.number for l in LESSONS] == list(range(1, 329))
 
@@ -29,7 +30,8 @@ def test_curriculum_structure_is_complete_and_sequential() -> None:
         topics = get_topics_for_phase(phase.id)
         assert topics, f"Phase {phase.id} has no topics"
         for topic in topics:
-            assert get_lessons_for_topic(topic.id), f"Topic {topic.id} has no lessons"
+            if topic.id != "t_custom":
+                assert get_lessons_for_topic(topic.id), f"Topic {topic.id} has no lessons"
 
     assert any(l.number == 42 for l in search_lessons("Armstrong"))
 
@@ -133,6 +135,25 @@ def test_auto_push_to_local_bare_remote(tmp_path: Path) -> None:
     ok, msg = auto_push_to_github(store, f"Solve {lesson.title}", repo_dir=repo)
     assert ok, msg
     assert "Pushed to GitHub" in msg
+
+
+def test_custom_problem_store_roundtrip(tmp_path: Path) -> None:
+    """CustomProblemStore should save and reload user-created problems."""
+    cfile = tmp_path / "custom.json"
+    cs = CustomProblemStore(file_path=cfile)
+    created = cs.add_problem(
+        title="Double Number",
+        difficulty="Beginner",
+        problem="Read n and print 2*n",
+        starter_code="n = int(input())\n",
+        stdin_text="5\n",
+        expected_text="10",
+    )
+    assert created.id == "custom_001"
+    reloaded = CustomProblemStore(file_path=cfile)
+    assert len(reloaded.lessons) == 1
+    assert reloaded.lessons[0].title == "[Custom] Double Number"
+    assert reloaded.lessons[0].test_cases[0].expected == "10"
 
 
 def test_ui_instantiation_smoke() -> None:

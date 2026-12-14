@@ -70,6 +70,7 @@ TOPICS: List[Topic] = [
     Topic("t21", "phase6", "21. Backtracking & DP (288-304)", ["Subsets, permutations, N-Queens", "Memoization & 1D/2D tabulation"]),
     Topic("t22", "phase7", "22. Interview Patterns (305-320)", ["Two pointers, sliding window, prefix sum", "Monotonic stack, BFS/DFS, DP"]),
     Topic("t23", "phase7", "23. Mini Projects (321-328)", ["CLI systems using dicts, stacks, heaps"]),
+    Topic("t_custom", "phase7", "24. My Custom Problems", ["Your own LeetCode, college, or interview problems"]),
 ]
 
 LESSONS: List[Lesson] = (
