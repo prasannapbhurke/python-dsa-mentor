@@ -47,7 +47,9 @@ def test_web_saas_flow(tmp_path: Path) -> None:
     # Billing config + Razorpay HMAC verification
     assert client.get("/api/billing/config").json()["demo_mode"] is True
 
-    # GitHub connect
+    # GitHub config & connect
+    gh_cfg = client.get("/api/github/config").json()
+    assert "oauth_enabled" in gh_cfg
     gh = client.post(
         "/api/github/connect",
         json={"github_repo": "prasannapbhurke/dsa-solutions", "github_token": "tok_test"},

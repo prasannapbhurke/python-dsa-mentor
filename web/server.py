@@ -10,10 +10,11 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import subprocess
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
@@ -51,7 +52,7 @@ class RazorpayVerifyRequest(BaseModel):
 
 class GitHubConnectRequest(BaseModel):
     github_repo: str  # format: owner/repo
-    github_token: str
+    github_token: str = ""
 
 
 class GitHubPushRequest(BaseModel):
@@ -308,7 +309,67 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
         return {"ok": True, "is_pro": True}
 
-    # ---- GitHub Web Auto-Push via REST API ----
+    # ---- GitHub Web Auto-Push via REST API (local gh CLI fallback + OAuth) ----
+    def _local_gh_token() -> str:
+        try:
+            res = subprocess.run(
+                ["gh", "auth", "token"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if res.returncode == 0:
+                return res.stdout.strip()
+        except Exception:
+            pass
+        return ""
+
+    @app.get("/api/github/config")
+    def github_config() -> Dict[str, Any]:
+        return {
+            "oauth_enabled": bool(os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET")),
+            "local_gh_available": bool(_local_gh_token()),
+        }
+
+    @app.get("/api/github/oauth/login")
+    def github_oauth_login(repo: str = "", token: str = "") -> RedirectResponse:
+        client_id = os.getenv("GITHUB_CLIENT_ID", "")
+        if not client_id:
+            raise HTTPException(status_code=400, detail="GITHUB_CLIENT_ID not configured.")
+        state = base64.urlsafe_b64encode(json.dumps({"repo": repo, "token": token}).encode()).decode()
+        url = f"https://github.com/login/oauth/authorize?client_id={client_id}&scope=repo&state={state}"
+        return RedirectResponse(url)
+
+    @app.get("/api/github/oauth/callback")
+    async def github_oauth_callback(code: str, state: str = "") -> RedirectResponse:
+        client_id = os.getenv("GITHUB_CLIENT_ID", "")
+        client_secret = os.getenv("GITHUB_CLIENT_SECRET", "")
+        if not client_id or not client_secret:
+            raise HTTPException(status_code=400, detail="GitHub OAuth not configured.")
+        async with httpx.AsyncClient(timeout=15) as client:
+            res = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={"client_id": client_id, "client_secret": client_secret, "code": code},
+            )
+            gh_tok = res.json().get("access_token", "")
+        if gh_tok and state:
+            try:
+                info = json.loads(base64.urlsafe_b64decode(state.encode()).decode())
+                sess_tok = info.get("token", "")
+                repo = info.get("repo", "").strip().strip("/")
+                with sqlite3.connect(db_path) as conn:
+                    row = conn.execute("SELECT user_id FROM sessions WHERE token = ?", (sess_tok,)).fetchone()
+                    if row and "/" in repo:
+                        conn.execute(
+                            "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
+                            (repo, gh_tok, row[0]),
+                        )
+            except Exception:
+                pass
+        return RedirectResponse("/")
+
     @app.post("/api/github/connect")
     def connect_github(req: GitHubConnectRequest, user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
         if not user:
@@ -316,10 +377,18 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         repo = req.github_repo.strip().strip("/")
         if "/" not in repo:
             raise HTTPException(status_code=400, detail="Enter repo as owner/repo (e.g. username/dsa-solutions).")
+        tok = req.github_token.strip()
+        if not tok:
+            if not _local_gh_token():
+                raise HTTPException(
+                    status_code=400,
+                    detail="No token provided and local gh CLI is not signed in. Paste a token or use GitHub OAuth.",
+                )
+            tok = "__local_gh__"
         with sqlite3.connect(db_path) as conn:
             conn.execute(
                 "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
-                (repo, req.github_token.strip(), user["id"]),
+                (repo, tok, user["id"]),
             )
         return {"ok": True, "github_repo": repo}
 
@@ -328,7 +397,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if not user:
             raise HTTPException(status_code=401, detail="Not authenticated")
         repo = user["github_repo"]
-        token = user["github_token"]
+        token = _local_gh_token() if user["github_token"] == "__local_gh__" else user["github_token"]
         if not repo or not token:
             raise HTTPException(status_code=400, detail="Connect GitHub first.")
         lesson = LESSONS_BY_ID.get(req.lesson_id)

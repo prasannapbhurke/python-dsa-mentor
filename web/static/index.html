@@ -154,9 +154,10 @@
       <h3>Connect GitHub for Auto-Push</h3>
       <p class="muted">Automatically commit solved programs to your repository when all tests pass.</p>
       <input id="gh-repo" class="input" type="text" placeholder="owner/repo (e.g. prasannapbhurke/dsa-solutions)" />
-      <input id="gh-token" class="input" type="password" placeholder="GitHub Personal Access Token (repo scope)" />
+      <input id="gh-token" class="input" type="password" placeholder="Token (leave blank locally — uses your PC's gh login)" />
       <div id="gh-error" class="error-text"></div>
       <div class="modal-actions">
+        <button id="btn-gh-oauth" class="btn btn-primary hidden">Authorize with GitHub</button>
         <button id="btn-gh-save" class="btn btn-success">Save Connection</button>
         <button id="btn-gh-close" class="btn btn-secondary">Close</button>
       </div>

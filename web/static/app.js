@@ -453,9 +453,19 @@ $("btn-auth").onclick = () => $("auth-modal").classList.remove("hidden");
 $("btn-auth-close").onclick = () => $("auth-modal").classList.add("hidden");
 $("btn-upgrade").onclick = () => $("upgrade-modal").classList.remove("hidden");
 $("btn-upgrade-close").onclick = () => $("upgrade-modal").classList.add("hidden");
-$("btn-github").onclick = () => {
+$("btn-github").onclick = async () => {
   if (!authToken) { $("auth-modal").classList.remove("hidden"); return; }
+  const cfg = await (await fetch("/api/github/config")).json();
+  $("btn-gh-oauth").classList.toggle("hidden", !cfg.oauth_enabled);
+  $("gh-token").placeholder = cfg.local_gh_available
+    ? "Token optional — leave blank to use your PC's gh login"
+    : "GitHub Personal Access Token (repo scope)";
   $("github-modal").classList.remove("hidden");
+};
+$("btn-gh-oauth").onclick = () => {
+  const repo = encodeURIComponent($("gh-repo").value.trim());
+  if (!repo) { $("gh-error").textContent = "Enter owner/repo first."; return; }
+  window.location.href = `/api/github/oauth/login?repo=${repo}&token=${encodeURIComponent(authToken)}`;
 };
 $("btn-gh-close").onclick = () => $("github-modal").classList.add("hidden");
 
