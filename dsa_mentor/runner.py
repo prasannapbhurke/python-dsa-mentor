@@ -80,13 +80,24 @@ def _normalize_output(text: str) -> str:
 
 
 def _run_in_process(code: str, stdin_text: str, timeout_sec: float) -> RunResult:
-    """Fallback execution inside a worker thread when frozen without system Python."""
+    """Fallback execution inside a worker thread with step-limit guard for infinite loops."""
     out_buf = io.StringIO()
     err_buf = io.StringIO()
-    state = {"rc": 0}
+    state = {"rc": 0, "timed_out": False}
+    max_steps = 250_000
 
     def _target() -> None:
         import sys as _sys
+
+        steps = 0
+
+        def _guard(frame: object, event: str, _arg: object) -> object:
+            nonlocal steps
+            if event == "line":
+                steps += 1
+                if steps > max_steps:
+                    raise TimeoutError("Infinite loop stopped (exceeded 250,000 steps).")
+            return _guard
 
         old_in, old_out, old_err = _sys.stdin, _sys.stdout, _sys.stderr
         _sys.stdin = io.StringIO(stdin_text)
@@ -94,25 +105,32 @@ def _run_in_process(code: str, stdin_text: str, timeout_sec: float) -> RunResult
         _sys.stderr = err_buf
         try:
             ns = {"__name__": "__main__"}
-            exec(compile(code, "<user_code>", "exec"), ns, ns)
+            compiled = compile(code, "<user_code>", "exec")
+            _sys.settrace(_guard)
+            exec(compiled, ns, ns)
+        except TimeoutError as exc:
+            state["rc"] = -1
+            state["timed_out"] = True
+            err_buf.write(str(exc))
         except Exception:
             state["rc"] = 1
             traceback.print_exc(file=err_buf)
         finally:
+            _sys.settrace(None)
             _sys.stdin, _sys.stdout, _sys.stderr = old_in, old_out, old_err
 
     t = threading.Thread(target=_target, daemon=True)
     t.start()
     t.join(timeout_sec)
-    if t.is_alive():
+    if t.is_alive() or state["timed_out"]:
         return RunResult(
             stdout=out_buf.getvalue(),
-            stderr=f"Execution timed out after {timeout_sec:.1f}s.",
+            stderr=err_buf.getvalue() or f"Execution timed out after {timeout_sec:.1f}s.",
             returncode=-1,
             timed_out=True,
             mentor_tip=(
-                "Mentor Tip: Your code took too long. Check for an infinite `while` loop "
-                "or make sure your loop condition eventually becomes False."
+                "Mentor Tip: Your code entered an infinite loop. Check your `while` condition "
+                "and make sure the loop variable (like `n //= 10`) is actually changing!"
             ),
         )
     stderr_str = err_buf.getvalue()

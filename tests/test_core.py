@@ -188,6 +188,10 @@ def test_in_process_frozen_fallback() -> None:
     assert tr.error == ""
     assert tr.steps[-1].locals_repr["x"] == 10
 
+    inf = _run_in_process("while True:\n    pass\n", "", 2.0)
+    assert inf.timed_out is True
+    assert "Mentor Tip" in inf.mentor_tip
+
 
 def test_ui_instantiation_smoke() -> None:
     """Verify the CustomTkinter window initializes and cleans up without errors."""
