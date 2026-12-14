@@ -170,6 +170,14 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             conn.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
         return {"token": token, "email": email, "is_pro": bool(row["is_pro"])}
 
+    @app.post("/api/auth/logout")
+    def logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+        if authorization and authorization.startswith("Bearer "):
+            token = authorization.split(" ", 1)[1].strip()
+            with sqlite3.connect(db_path) as conn:
+                conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        return {"ok": True}
+
     @app.get("/api/progress")
     def get_progress(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
         if not user:

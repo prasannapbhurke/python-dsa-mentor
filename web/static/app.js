@@ -57,9 +57,10 @@ async function syncFromServer() {
 
 function updateAuthUI() {
   $("btn-auth").textContent = authToken ? userEmail.split("@")[0] : "Sign In";
+  $("btn-auth").disabled = Boolean(authToken);
+  $("btn-logout").classList.toggle("hidden", !authToken);
   $("plan-badge").textContent = isPro ? "PRO PLAN" : "FREE TIER";
   $("plan-badge").className = isPro ? "badge badge-pro" : "badge badge-free";
-  $("ad-slot").classList.toggle("hidden", isPro);
   $("btn-upgrade").classList.toggle("hidden", isPro);
   updateOverallProgress();
 }
@@ -290,8 +291,29 @@ $("code-editor").addEventListener("keydown", (e) => {
 $("btn-auth").onclick = () => $("auth-modal").classList.remove("hidden");
 $("btn-auth-close").onclick = () => $("auth-modal").classList.add("hidden");
 $("btn-upgrade").onclick = () => $("upgrade-modal").classList.remove("hidden");
-$("btn-ad-upgrade").onclick = () => $("upgrade-modal").classList.remove("hidden");
 $("btn-upgrade-close").onclick = () => $("upgrade-modal").classList.add("hidden");
+
+$("btn-logout").onclick = async () => {
+  if (authToken) {
+    await fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+  }
+  authToken = "";
+  userEmail = "";
+  isPro = false;
+  completedSet = new Set();
+  savedCode = {};
+  localStorage.removeItem("dsa_token");
+  localStorage.removeItem("dsa_email");
+  localStorage.removeItem("dsa_pro");
+  localStorage.removeItem("dsa_completed");
+  localStorage.removeItem("dsa_code");
+  updateAuthUI();
+  currentLesson = null;
+  await fetchCurriculum();
+};
 
 async function submitAuth(endpoint) {
   const email = $("auth-email").value.trim();

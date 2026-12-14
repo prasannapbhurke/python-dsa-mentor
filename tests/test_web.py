@@ -55,3 +55,8 @@ def test_web_saas_flow(tmp_path: Path) -> None:
     assert rev["notes"]
     scaf = client.post("/api/scaffold", json={"lesson_id": "p_001", "code": ""}).json()
     assert "# TODO:" in scaf["scaffold"]
+
+    # 6. Logout invalidates session token
+    out = client.post("/api/auth/logout", headers=headers)
+    assert out.status_code == 200
+    assert client.get("/api/progress", headers=headers).status_code == 401
