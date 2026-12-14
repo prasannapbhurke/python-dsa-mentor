@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List
 
 from .models import Lesson, TestCase
+from .paths import get_app_dir
 
 
 class CustomProblemStore:
@@ -12,7 +13,7 @@ class CustomProblemStore:
 
     def __init__(self, file_path: Path | None = None) -> None:
         if file_path is None:
-            file_path = Path(__file__).resolve().parent.parent / "data" / "custom_problems.json"
+            file_path = get_app_dir() / "data" / "custom_problems.json"
         self.file_path = file_path
         self.lessons: List[Lesson] = []
         self.load()

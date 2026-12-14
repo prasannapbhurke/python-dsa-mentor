@@ -11,7 +11,7 @@ from dsa_mentor.curriculum import (
     search_lessons,
 )
 from dsa_mentor.custom_problems import CustomProblemStore
-from dsa_mentor.exporter import auto_push_to_github, export_portfolio
+from dsa_mentor.exporter import auto_push_to_github, configure_github_remote, export_portfolio
 from dsa_mentor.progress import ProgressStore
 from dsa_mentor.reviewer import review_code
 from dsa_mentor.runner import evaluate_test_cases, run_python_code
@@ -154,6 +154,25 @@ def test_custom_problem_store_roundtrip(tmp_path: Path) -> None:
     assert len(reloaded.lessons) == 1
     assert reloaded.lessons[0].title == "[Custom] Double Number"
     assert reloaded.lessons[0].test_cases[0].expected == "10"
+
+
+def test_settings_and_configure_remote(tmp_path: Path) -> None:
+    """ProgressStore settings and configure_github_remote should work with a bare repo."""
+    import subprocess
+
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+
+    store = ProgressStore(file_path=tmp_path / "s.json")
+    store.update_settings("alice", str(bare), "alice@example.com", "light", 5, False)
+    reloaded = ProgressStore(file_path=tmp_path / "s.json")
+    assert reloaded.github_username == "alice"
+    assert reloaded.theme == "light"
+    assert reloaded.daily_goal == 5
+    assert reloaded.auto_push_enabled is False
+
+    ok, msg = configure_github_remote(str(bare), "alice", "alice@example.com", target_dir=tmp_path / "port")
+    assert ok, msg
 
 
 def test_ui_instantiation_smoke() -> None:

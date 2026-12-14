@@ -20,7 +20,7 @@ from .curriculum import (
     search_lessons,
 )
 from .custom_problems import CustomProblemStore
-from .exporter import auto_push_to_github, export_portfolio
+from .exporter import auto_push_to_github, configure_github_remote, export_portfolio
 from .progress import ProgressStore
 from .reviewer import review_code
 from .runner import evaluate_test_cases, run_python_code
@@ -69,6 +69,7 @@ class DSAMentorApp(ctk.CTk):
         self.minsize(1100, 720)
 
         self.store = ProgressStore()
+        ctk.set_appearance_mode(self.store.theme)
         self.custom_store = CustomProblemStore()
         self.all_lessons: List[Lesson] = list(LESSONS) + list(self.custom_store.lessons)
         self.lessons_by_id: Dict[str, Lesson] = {l.id: l for l in self.all_lessons}
@@ -169,6 +170,11 @@ class DSAMentorApp(ctk.CTk):
             topbar, text="Export Portfolio", width=125, height=28,
             fg_color="#2C7A7B", hover_color="#234E52", command=self._export_portfolio,
         ).pack(side="right", padx=6)
+
+        ctk.CTkButton(
+            topbar, text="Options", width=80, height=28,
+            fg_color="#4A5568", hover_color="#2D3748", command=self._open_options_dialog,
+        ).pack(side="right", padx=4)
 
         self.auto_push_var = tk.BooleanVar(value=self.store.auto_push_enabled)
         self.auto_push_switch = ctk.CTkSwitch(
@@ -892,6 +898,79 @@ class DSAMentorApp(ctk.CTk):
             dlg.destroy()
 
         ctk.CTkButton(dlg, text="Save Problem", fg_color="#2F855A", command=_save_custom).pack(pady=12)
+
+    def _open_options_dialog(self) -> None:
+        """Open Settings/Options dialog for GitHub repo, theme, daily goal, and auto-push."""
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Options & GitHub Setup")
+        dlg.geometry("500x470")
+        dlg.grab_set()
+
+        ctk.CTkLabel(dlg, text="GitHub & Learning Options", font=ctk.CTkFont(size=16, weight="bold")).pack(anchor="w", padx=16, pady=(14, 8))
+
+        ctk.CTkLabel(dlg, text="GitHub Username:", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(4, 2))
+        user_entry = ctk.CTkEntry(dlg, placeholder_text="e.g. your-username")
+        user_entry.insert(0, self.store.github_username)
+        user_entry.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="Git Email (for commits):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        email_entry = ctk.CTkEntry(dlg, placeholder_text="e.g. you@example.com")
+        email_entry.insert(0, self.store.git_email)
+        email_entry.pack(fill="x", padx=16)
+
+        ctk.CTkLabel(dlg, text="GitHub Portfolio Repo URL (.git):", font=ctk.CTkFont(weight="bold")).pack(anchor="w", padx=16, pady=(8, 2))
+        repo_entry = ctk.CTkEntry(dlg, placeholder_text="https://github.com/username/dsa-portfolio.git")
+        repo_entry.insert(0, self.store.github_repo_url)
+        repo_entry.pack(fill="x", padx=16)
+
+        row = ctk.CTkFrame(dlg, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(12, 4))
+
+        ctk.CTkLabel(row, text="Theme:").pack(side="left", padx=(0, 6))
+        theme_menu = ctk.CTkOptionMenu(row, values=["dark", "light", "system"], width=100)
+        theme_menu.set(self.store.theme)
+        theme_menu.pack(side="left", padx=(0, 16))
+
+        ctk.CTkLabel(row, text="Daily Goal:").pack(side="left", padx=(0, 6))
+        goal_entry = ctk.CTkEntry(row, width=55)
+        goal_entry.insert(0, str(self.store.daily_goal))
+        goal_entry.pack(side="left")
+
+        ap_var = tk.BooleanVar(value=self.store.auto_push_enabled)
+        ctk.CTkCheckBox(dlg, text="Auto-Push solved programs to GitHub after tests pass", variable=ap_var).pack(anchor="w", padx=16, pady=(10, 4))
+
+        status_lbl = ctk.CTkLabel(dlg, text="", wraplength=460, justify="left")
+        status_lbl.pack(anchor="w", padx=16, pady=(6, 4))
+
+        def _save_options() -> None:
+            try:
+                goal_val = int(goal_entry.get().strip() or "3")
+            except ValueError:
+                goal_val = 3
+            self.store.update_settings(
+                github_username=user_entry.get(),
+                github_repo_url=repo_entry.get(),
+                git_email=email_entry.get(),
+                theme=theme_menu.get(),
+                daily_goal=goal_val,
+                auto_push_enabled=ap_var.get(),
+            )
+            self.auto_push_var.set(ap_var.get())
+            ctk.set_appearance_mode(self.store.theme)
+
+            if self.store.github_repo_url:
+                status_lbl.configure(text="Connecting to GitHub repository...", text_color="#90CDF4")
+                dlg.update_idletasks()
+                ok, msg = configure_github_remote(
+                    self.store.github_repo_url, self.store.github_username, self.store.git_email
+                )
+                status_lbl.configure(text=msg, text_color="#68D391" if ok else "#FC8181")
+                if ok:
+                    self.after(900, dlg.destroy)
+            else:
+                dlg.destroy()
+
+        ctk.CTkButton(dlg, text="Save & Connect Repo", fg_color="#2F855A", command=_save_options).pack(pady=10)
 
     def _export_portfolio(self) -> None:
         count, out_dir = export_portfolio(self.store)

@@ -6,6 +6,7 @@ import subprocess
 from typing import Tuple
 
 from .curriculum import LESSONS, PHASES, TOPICS
+from .paths import get_app_dir
 from .progress import ProgressStore
 
 
@@ -17,7 +18,7 @@ def _slugify(text: str) -> str:
 def export_portfolio(store: ProgressStore, output_dir: Path | None = None) -> Tuple[int, Path]:
     """Export all completed programs as organized .py files plus a README.md summary."""
     if output_dir is None:
-        output_dir = Path(__file__).resolve().parent.parent / "exported_portfolio"
+        output_dir = get_app_dir() / "exported_portfolio"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     lessons_by_id = {l.id: l for l in LESSONS}
@@ -51,6 +52,7 @@ def export_portfolio(store: ProgressStore, output_dir: Path | None = None) -> Tu
     readme_lines = [
         "# Python + DSA Practice Portfolio",
         "",
+        f"**Learner:** {store.github_username}" if store.github_username else "",
         f"Solved **{exported_count} / {len(LESSONS)}** programs.",
         "",
         "## Progress by Phase",
@@ -58,6 +60,7 @@ def export_portfolio(store: ProgressStore, output_dir: Path | None = None) -> Tu
         "| Phase | Completed | Total |",
         "| --- | ---: | ---: |",
     ]
+    readme_lines = [line for line in readme_lines if line is not None]
     for p in PHASES:
         done, total = phase_counts[p.id]
         readme_lines.append(f"| {p.title} | {done} | {total} |")
@@ -72,28 +75,71 @@ def export_portfolio(store: ProgressStore, output_dir: Path | None = None) -> Tu
     return exported_count, output_dir
 
 
+def configure_github_remote(
+    repo_url: str, username: str = "", email: str = "", target_dir: Path | None = None
+) -> Tuple[bool, str]:
+    """Initialize git in exported_portfolio (or target_dir), set origin URL, and test connection."""
+    if not repo_url.strip():
+        return False, "Please enter a GitHub repository URL."
+    if target_dir is None:
+        target_dir = get_app_dir() / "exported_portfolio"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    def _git(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args], cwd=str(target_dir), capture_output=True, text=True, timeout=15
+        )
+
+    if not (target_dir / ".git").exists():
+        init_res = _git("init", "-b", "main")
+        if init_res.returncode != 0:
+            return False, f"git init failed: {init_res.stderr.strip()}"
+
+    if username.strip():
+        _git("config", "user.name", username.strip())
+    if email.strip():
+        _git("config", "user.email", email.strip())
+
+    rem = _git("remote", "get-url", "origin")
+    if rem.returncode == 0:
+        _git("remote", "set-url", "origin", repo_url.strip())
+    else:
+        _git("remote", "add", "origin", repo_url.strip())
+
+    check = _git("ls-remote", "--heads", "origin")
+    if check.returncode != 0:
+        return False, f"Saved remote, but connection check failed: {check.stderr.strip()}"
+    return True, f"Connected to {repo_url.strip()}!"
+
+
 def auto_push_to_github(
     store: ProgressStore, commit_message: str, repo_dir: Path | None = None
 ) -> Tuple[bool, str]:
-    """Export solved portfolio, commit changes in exported_portfolio/, and push to origin."""
-    if repo_dir is None:
-        repo_dir = Path(__file__).resolve().parent.parent
+    """Export solved portfolio, commit changes, and push to origin."""
+    base_dir = repo_dir if repo_dir is not None else get_app_dir()
+    portfolio_dir = base_dir / "exported_portfolio"
+    count, out_dir = export_portfolio(store, output_dir=portfolio_dir)
 
-    count, out_dir = export_portfolio(store, output_dir=repo_dir / "exported_portfolio")
+    # Prefer standalone portfolio git repo if user configured one, else parent repo
+    git_root = portfolio_dir if (portfolio_dir / ".git").exists() else base_dir
+    add_target = "." if git_root == portfolio_dir else "exported_portfolio"
 
     def _git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["git", *args],
-            cwd=str(repo_dir),
+            cwd=str(git_root),
             capture_output=True,
             text=True,
             timeout=20,
         )
 
-    if not (repo_dir / ".git").exists():
-        return False, f"Exported {count} program(s) to {out_dir}, but no .git repository was found."
+    if not (git_root / ".git").exists():
+        return (
+            False,
+            f"Exported {count} program(s) to {out_dir}. Open Options -> Save & Connect Repo to enable GitHub push.",
+        )
 
-    add_res = _git("add", "exported_portfolio")
+    add_res = _git("add", add_target)
     if add_res.returncode != 0:
         return False, f"git add failed: {add_res.stderr.strip()}"
 
@@ -105,7 +151,7 @@ def auto_push_to_github(
     if commit_res.returncode != 0:
         return False, f"git commit failed: {commit_res.stderr.strip() or commit_res.stdout.strip()}"
 
-    push_res = _git("push")
+    push_res = _git("push", "-u", "origin", "HEAD")
     if push_res.returncode != 0:
         return False, f"Committed locally, but git push failed: {push_res.stderr.strip()}"
 

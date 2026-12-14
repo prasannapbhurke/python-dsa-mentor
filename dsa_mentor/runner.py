@@ -1,11 +1,14 @@
 """Safe subprocess Python code runner and mentor-style test-case evaluator."""
 
 from dataclasses import dataclass
+import io
 import subprocess
-import sys
+import threading
+import traceback
 from typing import List
 
 from .curriculum import TestCase
+from .paths import get_python_executable
 
 
 _MENTOR_ERROR_TIPS = {
@@ -76,11 +79,61 @@ def _normalize_output(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _run_in_process(code: str, stdin_text: str, timeout_sec: float) -> RunResult:
+    """Fallback execution inside a worker thread when frozen without system Python."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    state = {"rc": 0}
+
+    def _target() -> None:
+        import sys as _sys
+
+        old_in, old_out, old_err = _sys.stdin, _sys.stdout, _sys.stderr
+        _sys.stdin = io.StringIO(stdin_text)
+        _sys.stdout = out_buf
+        _sys.stderr = err_buf
+        try:
+            ns = {"__name__": "__main__"}
+            exec(compile(code, "<user_code>", "exec"), ns, ns)
+        except Exception:
+            state["rc"] = 1
+            traceback.print_exc(file=err_buf)
+        finally:
+            _sys.stdin, _sys.stdout, _sys.stderr = old_in, old_out, old_err
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(timeout_sec)
+    if t.is_alive():
+        return RunResult(
+            stdout=out_buf.getvalue(),
+            stderr=f"Execution timed out after {timeout_sec:.1f}s.",
+            returncode=-1,
+            timed_out=True,
+            mentor_tip=(
+                "Mentor Tip: Your code took too long. Check for an infinite `while` loop "
+                "or make sure your loop condition eventually becomes False."
+            ),
+        )
+    stderr_str = err_buf.getvalue()
+    tip = _extract_mentor_tip(stderr_str) if state["rc"] != 0 else ""
+    return RunResult(
+        stdout=out_buf.getvalue(),
+        stderr=stderr_str,
+        returncode=state["rc"],
+        timed_out=False,
+        mentor_tip=tip,
+    )
+
+
 def run_python_code(code: str, stdin_text: str = "", timeout_sec: float = 3.0) -> RunResult:
-    """Execute Python source code in an isolated subprocess with a timeout."""
+    """Execute Python source code in an isolated subprocess (or in-process fallback if frozen)."""
+    py_exe = get_python_executable()
+    if py_exe is None:
+        return _run_in_process(code, stdin_text, timeout_sec)
     try:
         completed = subprocess.run(
-            [sys.executable, "-c", code],
+            [py_exe, "-c", code],
             input=stdin_text,
             capture_output=True,
             text=True,

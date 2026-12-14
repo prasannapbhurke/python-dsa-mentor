@@ -1,10 +1,13 @@
 """Subprocess line-by-line Python execution tracer using sys.settrace."""
 
 from dataclasses import dataclass
+import io
 import json
 import subprocess
 import sys
 from typing import Any, Dict, List
+
+from .paths import get_python_executable
 
 
 @dataclass
@@ -106,13 +109,72 @@ print(json.dumps({"steps": steps, "error": err_msg, "truncated": truncated}), fi
 '''
 
 
+def _trace_in_process(code: str, stdin_text: str, max_steps: int) -> TraceResult:
+    """Fallback in-process tracer when running as a frozen .exe without system Python."""
+    lines = code.splitlines()
+    steps: List[TraceStep] = []
+    truncated = False
+    out_buf = io.StringIO()
+
+    def serialize_val(v: Any, depth: int = 0) -> Any:
+        if depth > 2:
+            return repr(v)
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        if isinstance(v, (list, tuple)):
+            return [serialize_val(x, depth + 1) for x in v[:20]]
+        if isinstance(v, set):
+            return sorted([serialize_val(x, depth + 1) for x in list(v)[:20]], key=str)
+        if isinstance(v, dict):
+            return {str(k): serialize_val(val, depth + 1) for k, val in list(v.items())[:15]}
+        return repr(v)
+
+    def tracer(frame: Any, event: str, _arg: Any) -> Any:
+        nonlocal truncated
+        if frame.f_code.co_filename != "<user_code>":
+            return None
+        if event == "line":
+            if len(steps) >= max_steps:
+                truncated = True
+                return None
+            ln = frame.f_lineno
+            src = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+            loc = {
+                k: serialize_val(val)
+                for k, val in frame.f_locals.items()
+                if not k.startswith("__") and not callable(val) and not isinstance(val, type)
+            }
+            steps.append(TraceStep(line_no=ln, code_line=src, locals_repr=loc, stdout=out_buf.getvalue()))
+        return tracer
+
+    old_in, old_out = sys.stdin, sys.stdout
+    sys.stdin = io.StringIO(stdin_text)
+    sys.stdout = out_buf
+    err_msg = ""
+    try:
+        compiled = compile(code, "<user_code>", "exec")
+        ns = {"__name__": "__main__"}
+        sys.settrace(tracer)
+        exec(compiled, ns, ns)
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+    finally:
+        sys.settrace(None)
+        sys.stdin, sys.stdout = old_in, old_out
+
+    return TraceResult(steps=steps, error=err_msg, truncated=truncated)
+
+
 def trace_python_code(
     code: str, stdin_text: str = "", max_steps: int = 300, timeout_sec: float = 3.0
 ) -> TraceResult:
-    """Execute Python code in a subprocess and capture line-by-line variable states."""
+    """Execute Python code in a subprocess (or in-process if frozen) and capture line-by-line states."""
+    py_exe = get_python_executable()
+    if py_exe is None:
+        return _trace_in_process(code, stdin_text, max_steps)
     try:
         completed = subprocess.run(
-            [sys.executable, "-c", _TRACE_DRIVER, stdin_text, str(max_steps)],
+            [py_exe, "-c", _TRACE_DRIVER, stdin_text, str(max_steps)],
             input=code,
             capture_output=True,
             text=True,
