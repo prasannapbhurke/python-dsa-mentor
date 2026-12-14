@@ -376,7 +376,7 @@ class DSAMentorApp(ctk.CTk):
         self.line_numbers.grid(row=0, column=0, sticky="ns")
 
         self.code_editor = ctk.CTkTextbox(
-            editor_wrap, font=ctk.CTkFont(family="Consolas", size=self.editor_font_size), wrap="none"
+            editor_wrap, font=ctk.CTkFont(family="Consolas", size=self.editor_font_size), wrap="none", undo=True
         )
         self.code_editor.grid(row=0, column=1, sticky="nsew")
         self.code_editor.bind("<Tab>", self._insert_tab_spaces)

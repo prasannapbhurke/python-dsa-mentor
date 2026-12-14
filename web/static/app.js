@@ -278,9 +278,16 @@ document.querySelectorAll(".tab").forEach((t) => {
 $("code-editor").addEventListener("keydown", (e) => {
   if (e.key === "Tab") {
     e.preventDefault();
-    const s = e.target.selectionStart;
-    e.target.value = e.target.value.slice(0, s) + "    " + e.target.value.slice(e.target.selectionEnd);
-    e.target.selectionStart = e.target.selectionEnd = s + 4;
+    document.execCommand("insertText", false, "    ");
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const ta = e.target;
+    const pos = ta.selectionStart;
+    const lineStart = ta.value.lastIndexOf("\n", pos - 1) + 1;
+    const currentLine = ta.value.slice(lineStart, pos);
+    const leading = currentLine.match(/^ */)[0].length;
+    const extra = currentLine.trimEnd().endsWith(":") ? 4 : 0;
+    document.execCommand("insertText", false, "\n" + " ".repeat(leading + extra));
   } else if (e.ctrlKey && e.key === "Enter") {
     e.preventDefault();
     $("btn-check").click();
