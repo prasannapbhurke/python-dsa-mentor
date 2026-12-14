@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Python + DSA Mentor — Web SaaS</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.27.4/full/pyodide.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">Python + DSA Mentor</span>
+      <span id="py-status" class="badge badge-warn">Loading Python...</span>
+    </div>
+    <div class="top-actions">
+      <span id="overall-progress" class="muted">0 / 328 solved</span>
+      <span id="plan-badge" class="badge badge-free">FREE TIER</span>
+      <button id="btn-upgrade" class="btn btn-pro">Upgrade to Pro</button>
+      <button id="btn-auth" class="btn btn-secondary">Sign In</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <select id="phase-select" class="input"></select>
+      <select id="topic-select" class="input"></select>
+      <div class="filter-row">
+        <select id="diff-select" class="input">
+          <option value="All">All Levels</option>
+          <option value="Beginner">Beginner</option>
+          <option value="Easy">Easy</option>
+          <option value="Medium">Medium</option>
+        </select>
+        <input id="search-input" class="input" type="text" placeholder="Search # or keyword..." />
+      </div>
+      <div id="program-list" class="program-list"></div>
+
+      <!-- Free-tier Ad / Sponsor Slot (hidden for Pro users) -->
+      <div id="ad-slot" class="ad-card">
+        <div class="ad-label">SPONSORED / FREE TIER</div>
+        <div class="ad-title">Unlock All 328 Programs + No Ads</div>
+        <p class="ad-desc">Place Google AdSense or Carbon Ads here for free users, or upgrade to Pro.</p>
+        <button id="btn-ad-upgrade" class="btn btn-pro btn-sm">Go Pro</button>
+      </div>
+    </aside>
+
+    <!-- Center Lesson Pane -->
+    <section class="pane lesson-pane">
+      <div id="lesson-meta" class="meta-line"></div>
+      <div class="title-row">
+        <h2 id="lesson-title">Loading...</h2>
+        <span id="lesson-diff" class="badge"></span>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-tab="challenge">Challenge</button>
+        <button class="tab" data-tab="concept">Concept & Dry Run</button>
+        <button class="tab" data-tab="hints">Mentor Hints</button>
+      </div>
+      <div id="tab-challenge" class="tab-content active">
+        <pre id="problem-text" class="doc-box"></pre>
+      </div>
+      <div id="tab-concept" class="tab-content">
+        <pre id="concept-text" class="doc-box"></pre>
+      </div>
+      <div id="tab-hints" class="tab-content">
+        <div class="hint-actions">
+          <button id="btn-next-hint" class="btn btn-primary btn-sm">Reveal Hint</button>
+          <button id="btn-show-sol" class="btn btn-secondary btn-sm">Show Solution</button>
+        </div>
+        <pre id="hints-text" class="doc-box"></pre>
+      </div>
+    </section>
+
+    <!-- Right Editor & Console Pane -->
+    <section class="pane editor-pane">
+      <div class="editor-toolbar">
+        <span>Python Editor</span>
+        <div class="toolbar-btns">
+          <button id="btn-reset" class="btn btn-secondary btn-sm">Reset</button>
+          <button id="btn-scaffold" class="btn btn-secondary btn-sm">Scaffold</button>
+          <button id="btn-run" class="btn btn-primary btn-sm">Run</button>
+          <button id="btn-check" class="btn btn-success btn-sm">Check Tests</button>
+        </div>
+      </div>
+      <textarea id="code-editor" spellcheck="false"></textarea>
+
+      <label class="stdin-label" for="stdin-input">Custom Input (stdin):</label>
+      <textarea id="stdin-input" rows="2" spellcheck="false"></textarea>
+
+      <div class="console-header">
+        <span>Output, Tests & Smart AST Review</span>
+        <button id="btn-next-lesson" class="btn btn-primary btn-sm hidden">Next Program &rarr;</button>
+      </div>
+      <pre id="console-output" class="console-box">Loading Python WebAssembly runtime...</pre>
+    </section>
+  </main>
+
+  <!-- Auth Modal -->
+  <div id="auth-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="auth-modal-title">Sign In or Create Account</h3>
+      <p class="muted">Sync your progress across devices and manage your Pro plan.</p>
+      <input id="auth-email" class="input" type="email" placeholder="Email (e.g. you@example.com)" />
+      <input id="auth-pass" class="input" type="password" placeholder="Password (4+ chars)" />
+      <div id="auth-error" class="error-text"></div>
+      <div class="modal-actions">
+        <button id="btn-login-submit" class="btn btn-primary">Sign In</button>
+        <button id="btn-reg-submit" class="btn btn-success">Register</button>
+        <button id="btn-auth-close" class="btn btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Upgrade Modal -->
+  <div id="upgrade-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Upgrade to Python + DSA Pro</h3>
+      <ul class="pro-list">
+        <li>Unlock all 328 programs (Phases 3–7: Lists, Trees, Graphs, DP, Patterns)</li>
+        <li>Smart AST Complexity &amp; Style Code Review</li>
+        <li>Step-by-Step Scaffold Mode</li>
+        <li>Ad-free learning workspace</li>
+      </ul>
+      <div id="upgrade-msg" class="error-text"></div>
+      <div class="modal-actions">
+        <button id="btn-activate-pro" class="btn btn-pro">Activate Pro (Demo)</button>
+        <button id="btn-upgrade-close" class="btn btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

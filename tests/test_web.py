@@ -1,0 +1,57 @@
+"""Tests for the FastAPI Web / SaaS backend (curriculum gating, auth, progress, upgrade)."""
+
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+from web.server import create_app
+
+
+def test_web_saas_flow(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "test_saas.db")
+    client = TestClient(app)
+
+    # 1. Index HTML loads
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Python + DSA Mentor" in r.text
+
+    # 2. Anonymous curriculum: 328 lessons, phase3+ locked
+    cur = client.get("/api/curriculum").json()
+    assert len(cur["lessons"]) == 328
+    p1 = next(l for l in cur["lessons"] if l["id"] == "p_001")
+    p3 = next(l for l in cur["lessons"] if l["id"] == "p_080")
+    assert p1["locked"] is False
+    assert p3["locked"] is True
+    assert p3["solution"] == ""
+
+    # 3. Register, save progress, and upgrade to Pro
+    reg = client.post("/api/auth/register", json={"email": "dev@example.com", "password": "secret"})
+    assert reg.status_code == 200
+    token = reg.json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    save = client.post(
+        "/api/progress/save",
+        json={"lesson_id": "p_001", "code": 'print("Hello World")', "completed": True},
+        headers=headers,
+    )
+    assert save.status_code == 200
+    assert save.json()["completed_count"] == 1
+
+    prog = client.get("/api/progress", headers=headers).json()
+    assert "p_001" in prog["completed_lessons"]
+
+    upg = client.post("/api/upgrade", headers=headers)
+    assert upg.status_code == 200 and upg.json()["is_pro"] is True
+
+    # 4. Pro user sees all lessons unlocked
+    cur_pro = client.get("/api/curriculum", headers=headers).json()
+    p3_pro = next(l for l in cur_pro["lessons"] if l["id"] == "p_080")
+    assert p3_pro["locked"] is False
+    assert p3_pro["solution"] != ""
+
+    # 5. AST review & scaffold endpoints
+    rev = client.post("/api/review", json={"lesson_id": "p_001", "code": 'print("Hello World")'}).json()
+    assert rev["notes"]
+    scaf = client.post("/api/scaffold", json={"lesson_id": "p_001", "code": ""}).json()
+    assert "# TODO:" in scaf["scaffold"]

@@ -1,0 +1,212 @@
+"""FastAPI SaaS backend reusing the 328-program dsa_mentor curriculum, reviewer, and scaffold."""
+
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from dsa_mentor.curriculum import LESSONS, PHASES, TOPICS
+from dsa_mentor.reviewer import review_code
+from dsa_mentor.scaffold import build_scaffold
+
+FREE_PHASES = {"phase1", "phase2"}
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+LESSONS_BY_ID = {l.id: l for l in LESSONS}
+
+
+class AuthRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ReviewRequest(BaseModel):
+    lesson_id: str
+    code: str
+
+
+class ProgressSaveRequest(BaseModel):
+    lesson_id: str
+    code: str
+    completed: bool = False
+
+
+def _hash_password(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+
+
+def _init_db(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT UNIQUE NOT NULL,
+                salt TEXT NOT NULL,
+                pw_hash TEXT NOT NULL,
+                is_pro INTEGER NOT NULL DEFAULT 0,
+                completed_json TEXT NOT NULL DEFAULT '[]',
+                saved_code_json TEXT NOT NULL DEFAULT '{}'
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            )
+            """
+        )
+
+
+def create_app(db_path: Optional[Path] = None) -> FastAPI:
+    """Create the FastAPI application with an optional custom SQLite DB path."""
+    if db_path is None:
+        db_path = Path(__file__).resolve().parent.parent / "data" / "web_saas.db"
+    _init_db(db_path)
+
+    app = FastAPI(title="Python + DSA Mentor Web SaaS")
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def _get_user(authorization: Optional[str] = Header(default=None)) -> Optional[Dict[str, Any]]:
+        if not authorization or not authorization.startswith("Bearer "):
+            return None
+        token = authorization.split(" ", 1)[1].strip()
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT u.* FROM sessions s JOIN users u ON s.user_id = u.id WHERE s.token = ?",
+                (token,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    @app.get("/")
+    def serve_index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/curriculum")
+    def get_curriculum(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        is_pro_user = bool(user and user["is_pro"])
+        return {
+            "phases": [{"id": p.id, "title": p.title, "weeks": p.weeks, "goal": p.goal} for p in PHASES],
+            "topics": [{"id": t.id, "phase_id": t.phase_id, "title": t.title} for t in TOPICS if t.id != "t_custom"],
+            "lessons": [
+                {
+                    "id": l.id,
+                    "number": l.number,
+                    "phase_id": l.phase_id,
+                    "topic_id": l.topic_id,
+                    "title": l.title,
+                    "difficulty": l.difficulty,
+                    "is_pro": l.phase_id not in FREE_PHASES,
+                    "locked": (l.phase_id not in FREE_PHASES) and not is_pro_user,
+                    "concept": l.concept,
+                    "real_life": l.real_life,
+                    "visual_dry_run": l.visual_dry_run,
+                    "problem": l.problem,
+                    "starter_code": l.starter_code,
+                    "hints": l.hints,
+                    "solution": l.solution if (l.phase_id in FREE_PHASES or is_pro_user) else "",
+                    "test_cases": [
+                        {"stdin": tc.stdin, "expected": tc.expected, "description": tc.description}
+                        for tc in l.test_cases
+                    ],
+                }
+                for l in LESSONS
+            ],
+        }
+
+    @app.post("/api/review")
+    def api_review(req: ReviewRequest) -> Dict[str, List[str]]:
+        lesson = LESSONS_BY_ID.get(req.lesson_id)
+        return {"notes": review_code(req.code, lesson)}
+
+    @app.post("/api/scaffold")
+    def api_scaffold(req: ReviewRequest) -> Dict[str, str]:
+        lesson = LESSONS_BY_ID.get(req.lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="Lesson not found")
+        return {"scaffold": build_scaffold(lesson)}
+
+    @app.post("/api/auth/register")
+    def register(req: AuthRequest) -> Dict[str, Any]:
+        email = req.email.strip().lower()
+        if "@" not in email or len(req.password) < 4:
+            raise HTTPException(status_code=400, detail="Valid email and password (4+ chars) required.")
+        salt = secrets.token_hex(16)
+        pw_hash = _hash_password(req.password, salt)
+        token = secrets.token_urlsafe(24)
+        with sqlite3.connect(db_path) as conn:
+            try:
+                cur = conn.execute(
+                    "INSERT INTO users (email, salt, pw_hash) VALUES (?, ?, ?)",
+                    (email, salt, pw_hash),
+                )
+                uid = cur.lastrowid
+                conn.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, uid))
+            except sqlite3.IntegrityError:
+                raise HTTPException(status_code=409, detail="Account already exists. Please log in.")
+        return {"token": token, "email": email, "is_pro": False}
+
+    @app.post("/api/auth/login")
+    def login(req: AuthRequest) -> Dict[str, Any]:
+        email = req.email.strip().lower()
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+            if not row or not hmac.compare_digest(_hash_password(req.password, row["salt"]), row["pw_hash"]):
+                raise HTTPException(status_code=401, detail="Invalid email or password.")
+            token = secrets.token_urlsafe(24)
+            conn.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
+        return {"token": token, "email": email, "is_pro": bool(row["is_pro"])}
+
+    @app.get("/api/progress")
+    def get_progress(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        if not user:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        return {
+            "email": user["email"],
+            "is_pro": bool(user["is_pro"]),
+            "completed_lessons": json.loads(user["completed_json"]),
+            "saved_code": json.loads(user["saved_code_json"]),
+        }
+
+    @app.post("/api/progress/save")
+    def save_progress(req: ProgressSaveRequest, user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        if not user:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        completed = set(json.loads(user["completed_json"]))
+        if req.completed:
+            completed.add(req.lesson_id)
+        saved_code = json.loads(user["saved_code_json"])
+        saved_code[req.lesson_id] = req.code
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE users SET completed_json = ?, saved_code_json = ? WHERE id = ?",
+                (json.dumps(sorted(completed)), json.dumps(saved_code), user["id"]),
+            )
+        return {"ok": True, "completed_count": len(completed)}
+
+    @app.post("/api/upgrade")
+    def upgrade_to_pro(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        """Demo Pro upgrade endpoint (wire to Stripe/Razorpay webhook in production)."""
+        if not user:
+            raise HTTPException(status_code=401, detail="Please sign in first to upgrade.")
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
+        return {"ok": True, "is_pro": True}
+
+    return app
+
+
+app = create_app()
