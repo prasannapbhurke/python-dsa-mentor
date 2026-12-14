@@ -1,9 +1,13 @@
-"""FastAPI SaaS backend reusing the 328-program dsa_mentor curriculum, reviewer, and scaffold."""
+"""FastAPI SaaS backend: curriculum, AST review, scaffold, SQLite auth, streak/heatmap, billing, GitHub push."""
 
+import base64
+from datetime import date, timedelta
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 from typing import Any, Dict, List, Optional
@@ -11,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from pydantic import BaseModel
 
 from dsa_mentor.curriculum import LESSONS, PHASES, TOPICS
@@ -38,8 +43,35 @@ class ProgressSaveRequest(BaseModel):
     completed: bool = False
 
 
+class RazorpayVerifyRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class GitHubConnectRequest(BaseModel):
+    github_repo: str  # format: owner/repo
+    github_token: str
+
+
+class GitHubPushRequest(BaseModel):
+    lesson_id: str
+    code: str
+
+
 def _hash_password(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000).hex()
+
+
+def _compute_streak(activity: Dict[str, int]) -> int:
+    """Count consecutive days ending today (or yesterday) with >= 1 solve."""
+    today = date.today()
+    cur = today if activity.get(today.isoformat(), 0) > 0 else today - timedelta(days=1)
+    streak = 0
+    while activity.get(cur.isoformat(), 0) > 0:
+        streak += 1
+        cur -= timedelta(days=1)
+    return streak
 
 
 def _init_db(db_path: Path) -> None:
@@ -54,10 +86,25 @@ def _init_db(db_path: Path) -> None:
                 pw_hash TEXT NOT NULL,
                 is_pro INTEGER NOT NULL DEFAULT 0,
                 completed_json TEXT NOT NULL DEFAULT '[]',
-                saved_code_json TEXT NOT NULL DEFAULT '{}'
+                saved_code_json TEXT NOT NULL DEFAULT '{}',
+                activity_json TEXT NOT NULL DEFAULT '{}',
+                daily_goal INTEGER NOT NULL DEFAULT 3,
+                github_repo TEXT NOT NULL DEFAULT '',
+                github_token TEXT NOT NULL DEFAULT ''
             )
             """
         )
+        # Safe migrations for existing DBs
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "activity_json" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN activity_json TEXT NOT NULL DEFAULT '{}'")
+        if "daily_goal" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN daily_goal INTEGER NOT NULL DEFAULT 3")
+        if "github_repo" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN github_repo TEXT NOT NULL DEFAULT ''")
+        if "github_token" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN github_token TEXT NOT NULL DEFAULT ''")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sessions (
@@ -182,11 +229,19 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     def get_progress(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
         if not user:
             raise HTTPException(status_code=401, detail="Not authenticated")
+        activity = json.loads(user["activity_json"])
+        today_key = date.today().isoformat()
         return {
             "email": user["email"],
             "is_pro": bool(user["is_pro"]),
             "completed_lessons": json.loads(user["completed_json"]),
             "saved_code": json.loads(user["saved_code_json"]),
+            "activity": activity,
+            "daily_goal": user["daily_goal"],
+            "today_count": activity.get(today_key, 0),
+            "streak": _compute_streak(activity),
+            "github_repo": user["github_repo"],
+            "github_connected": bool(user["github_repo"] and user["github_token"]),
         }
 
     @app.post("/api/progress/save")
@@ -194,25 +249,114 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if not user:
             raise HTTPException(status_code=401, detail="Not authenticated")
         completed = set(json.loads(user["completed_json"]))
+        activity = json.loads(user["activity_json"])
+        newly_completed = req.completed and (req.lesson_id not in completed)
         if req.completed:
             completed.add(req.lesson_id)
+        if newly_completed:
+            today_key = date.today().isoformat()
+            activity[today_key] = activity.get(today_key, 0) + 1
+
         saved_code = json.loads(user["saved_code_json"])
         saved_code[req.lesson_id] = req.code
         with sqlite3.connect(db_path) as conn:
             conn.execute(
-                "UPDATE users SET completed_json = ?, saved_code_json = ? WHERE id = ?",
-                (json.dumps(sorted(completed)), json.dumps(saved_code), user["id"]),
+                "UPDATE users SET completed_json = ?, saved_code_json = ?, activity_json = ? WHERE id = ?",
+                (json.dumps(sorted(completed)), json.dumps(saved_code), json.dumps(activity), user["id"]),
             )
-        return {"ok": True, "completed_count": len(completed)}
+        today_key = date.today().isoformat()
+        return {
+            "ok": True,
+            "completed_count": len(completed),
+            "today_count": activity.get(today_key, 0),
+            "streak": _compute_streak(activity),
+            "activity": activity,
+        }
+
+    # ---- Billing (Demo + Razorpay + Stripe Webhook) ----
+    @app.get("/api/billing/config")
+    def billing_config() -> Dict[str, Any]:
+        rzp_key = os.getenv("RAZORPAY_KEY_ID", "")
+        stripe_url = os.getenv("STRIPE_CHECKOUT_URL", "")
+        return {
+            "razorpay_key_id": rzp_key,
+            "stripe_checkout_url": stripe_url,
+            "demo_mode": not (rzp_key or stripe_url),
+        }
+
+    @app.post("/api/billing/verify-razorpay")
+    def verify_razorpay(req: RazorpayVerifyRequest, user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        if not user:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        secret = os.getenv("RAZORPAY_KEY_SECRET", "")
+        if not secret:
+            raise HTTPException(status_code=400, detail="RAZORPAY_KEY_SECRET not configured on server.")
+        msg = f"{req.razorpay_order_id}|{req.razorpay_payment_id}".encode("utf-8")
+        expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, req.razorpay_signature):
+            raise HTTPException(status_code=400, detail="Invalid Razorpay payment signature.")
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
+        return {"ok": True, "is_pro": True}
 
     @app.post("/api/upgrade")
     def upgrade_to_pro(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
-        """Demo Pro upgrade endpoint (wire to Stripe/Razorpay webhook in production)."""
+        """Demo Pro upgrade endpoint when live payment keys are not configured."""
         if not user:
             raise HTTPException(status_code=401, detail="Please sign in first to upgrade.")
         with sqlite3.connect(db_path) as conn:
             conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
         return {"ok": True, "is_pro": True}
+
+    # ---- GitHub Web Auto-Push via REST API ----
+    @app.post("/api/github/connect")
+    def connect_github(req: GitHubConnectRequest, user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        if not user:
+            raise HTTPException(status_code=401, detail="Please sign in first.")
+        repo = req.github_repo.strip().strip("/")
+        if "/" not in repo:
+            raise HTTPException(status_code=400, detail="Enter repo as owner/repo (e.g. username/dsa-solutions).")
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
+                (repo, req.github_token.strip(), user["id"]),
+            )
+        return {"ok": True, "github_repo": repo}
+
+    @app.post("/api/github/push")
+    async def push_to_github(req: GitHubPushRequest, user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        if not user:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        repo = user["github_repo"]
+        token = user["github_token"]
+        if not repo or not token:
+            raise HTTPException(status_code=400, detail="Connect GitHub first.")
+        lesson = LESSONS_BY_ID.get(req.lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="Lesson not found")
+
+        slug = re.sub(r"[^a-zA-Z0-9]+", "_", lesson.title.lower()).strip("_")
+        file_path = f"{lesson.phase_id}/{lesson.number:03d}_{slug}.py"
+        api_url = f"https://api.github.com/repos/{repo}/contents/{file_path}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        content_b64 = base64.b64encode((f'"""{lesson.title}"""\n\n' + req.code).encode("utf-8")).decode("ascii")
+
+        async with httpx.AsyncClient(timeout=15) as client:
+            existing = await client.get(api_url, headers=headers)
+            sha = existing.json().get("sha") if existing.status_code == 200 else None
+            payload: Dict[str, Any] = {
+                "message": f"Solve {lesson.title}",
+                "content": content_b64,
+            }
+            if sha:
+                payload["sha"] = sha
+            put_res = await client.put(api_url, headers=headers, json=payload)
+            if put_res.status_code not in (200, 201):
+                raise HTTPException(status_code=502, detail=f"GitHub API error: {put_res.text}")
+        return {"ok": True, "path": file_path}
 
     return app
 

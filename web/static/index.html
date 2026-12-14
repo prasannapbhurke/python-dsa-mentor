@@ -6,19 +6,22 @@
   <title>Python + DSA Mentor — Web SaaS</title>
   <link rel="stylesheet" href="/static/style.css" />
   <script src="https://cdn.jsdelivr.net/pyodide/v0.27.4/full/pyodide.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <span class="logo">Python + DSA Mentor</span>
       <span id="py-status" class="badge badge-warn">Loading Python...</span>
+      <span id="streak-badge" class="badge badge-streak">Today: 0/3 • Streak: 0d</span>
     </div>
     <div class="top-actions">
       <span id="overall-progress" class="muted">0 / 328 solved</span>
       <span id="plan-badge" class="badge badge-free">FREE TIER</span>
-      <button id="btn-upgrade" class="btn btn-pro">Upgrade to Pro</button>
-      <button id="btn-auth" class="btn btn-secondary">Sign In</button>
-      <button id="btn-logout" class="btn btn-secondary hidden">Sign Out</button>
+      <button id="btn-github" class="btn btn-secondary btn-sm">Connect GitHub</button>
+      <button id="btn-upgrade" class="btn btn-pro btn-sm">Upgrade to Pro</button>
+      <button id="btn-auth" class="btn btn-secondary btn-sm">Sign In</button>
+      <button id="btn-logout" class="btn btn-secondary btn-sm hidden">Sign Out</button>
     </div>
   </header>
 
@@ -49,13 +52,25 @@
       <div class="tabs">
         <button class="tab active" data-tab="challenge">Challenge</button>
         <button class="tab" data-tab="concept">Concept & Dry Run</button>
+        <button class="tab" data-tab="visualizer">Visualizer</button>
         <button class="tab" data-tab="hints">Mentor Hints</button>
+        <button class="tab" data-tab="activity">Streak & Heatmap</button>
       </div>
       <div id="tab-challenge" class="tab-content active">
         <pre id="problem-text" class="doc-box"></pre>
       </div>
       <div id="tab-concept" class="tab-content">
         <pre id="concept-text" class="doc-box"></pre>
+      </div>
+      <div id="tab-visualizer" class="tab-content">
+        <div class="hint-actions">
+          <button id="btn-trace" class="btn btn-primary btn-sm">Trace Code</button>
+          <button id="btn-trace-prev" class="btn btn-secondary btn-sm">&lt; Prev</button>
+          <button id="btn-trace-next" class="btn btn-secondary btn-sm">Next &gt;</button>
+          <button id="btn-trace-play" class="btn btn-success btn-sm">Play</button>
+        </div>
+        <div id="viz-step-label" class="viz-label">Click 'Trace Code' to step through execution line by line.</div>
+        <canvas id="viz-canvas" width="460" height="300"></canvas>
       </div>
       <div id="tab-hints" class="tab-content">
         <div class="hint-actions">
@@ -64,12 +79,19 @@
         </div>
         <pre id="hints-text" class="doc-box"></pre>
       </div>
+      <div id="tab-activity" class="tab-content">
+        <div class="doc-box">
+          <h4 style="margin-bottom:8px;">12-Week Study Activity Heatmap</h4>
+          <p id="heatmap-summary" class="muted" style="margin-bottom:12px;">Solve programs daily to build your streak!</p>
+          <div id="heatmap-grid" class="heatmap-grid"></div>
+        </div>
+      </div>
     </section>
 
     <!-- Right Editor & Console Pane -->
     <section class="pane editor-pane">
       <div class="editor-toolbar">
-        <span>Python Editor</span>
+        <span>Python Editor (VS Code / Monaco)</span>
         <div class="toolbar-btns">
           <button id="btn-reset" class="btn btn-secondary btn-sm">Reset</button>
           <button id="btn-scaffold" class="btn btn-secondary btn-sm">Scaffold</button>
@@ -77,7 +99,8 @@
           <button id="btn-check" class="btn btn-success btn-sm">Check Tests</button>
         </div>
       </div>
-      <textarea id="code-editor" spellcheck="false"></textarea>
+      <div id="editor-container" class="editor-container"></div>
+      <textarea id="code-editor-fallback" class="hidden" spellcheck="false"></textarea>
 
       <label class="stdin-label" for="stdin-input">Custom Input (stdin):</label>
       <textarea id="stdin-input" rows="2" spellcheck="false"></textarea>
@@ -93,8 +116,8 @@
   <!-- Auth Modal -->
   <div id="auth-modal" class="modal hidden">
     <div class="modal-card">
-      <h3 id="auth-modal-title">Sign In or Create Account</h3>
-      <p class="muted">Sync your progress across devices and manage your Pro plan.</p>
+      <h3>Sign In or Create Account</h3>
+      <p class="muted">Sync your progress, streak, and Pro plan across devices.</p>
       <input id="auth-email" class="input" type="email" placeholder="Email (e.g. you@example.com)" />
       <input id="auth-pass" class="input" type="password" placeholder="Password (4+ chars)" />
       <div id="auth-error" class="error-text"></div>
@@ -113,13 +136,29 @@
       <ul class="pro-list">
         <li>Unlock all 328 programs (Phases 3–7: Lists, Trees, Graphs, DP, Patterns)</li>
         <li>Smart AST Complexity &amp; Style Code Review</li>
-        <li>Step-by-Step Scaffold Mode</li>
-        <li>Ad-free learning workspace</li>
+        <li>Live Step-by-Step Code Visualizer &amp; Scaffold Mode</li>
+        <li>GitHub Auto-Push for all solved programs</li>
       </ul>
       <div id="upgrade-msg" class="error-text"></div>
       <div class="modal-actions">
+        <button id="btn-stripe-pay" class="btn btn-primary hidden">Pay with Stripe</button>
         <button id="btn-activate-pro" class="btn btn-pro">Activate Pro (Demo)</button>
         <button id="btn-upgrade-close" class="btn btn-secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Connect GitHub Modal -->
+  <div id="github-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Connect GitHub for Auto-Push</h3>
+      <p class="muted">Automatically commit solved programs to your repository when all tests pass.</p>
+      <input id="gh-repo" class="input" type="text" placeholder="owner/repo (e.g. prasannapbhurke/dsa-solutions)" />
+      <input id="gh-token" class="input" type="password" placeholder="GitHub Personal Access Token (repo scope)" />
+      <div id="gh-error" class="error-text"></div>
+      <div class="modal-actions">
+        <button id="btn-gh-save" class="btn btn-success">Save Connection</button>
+        <button id="btn-gh-close" class="btn btn-secondary">Close</button>
       </div>
     </div>
   </div>

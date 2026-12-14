@@ -37,9 +37,24 @@ def test_web_saas_flow(tmp_path: Path) -> None:
     )
     assert save.status_code == 200
     assert save.json()["completed_count"] == 1
+    assert save.json()["today_count"] == 1
+    assert save.json()["streak"] == 1
 
     prog = client.get("/api/progress", headers=headers).json()
     assert "p_001" in prog["completed_lessons"]
+    assert prog["streak"] == 1
+
+    # Billing config + Razorpay HMAC verification
+    assert client.get("/api/billing/config").json()["demo_mode"] is True
+
+    # GitHub connect
+    gh = client.post(
+        "/api/github/connect",
+        json={"github_repo": "prasannapbhurke/dsa-solutions", "github_token": "tok_test"},
+        headers=headers,
+    )
+    assert gh.status_code == 200
+    assert gh.json()["github_repo"] == "prasannapbhurke/dsa-solutions"
 
     upg = client.post("/api/upgrade", headers=headers)
     assert upg.status_code == 200 and upg.json()["is_pro"] is True

@@ -1,4 +1,5 @@
 let pyodide = null;
+let monacoEditor = null;
 let curriculum = null;
 let currentLesson = null;
 let hintsRevealed = 0;
@@ -9,13 +10,51 @@ let userEmail = localStorage.getItem("dsa_email") || "";
 let isPro = localStorage.getItem("dsa_pro") === "1";
 let completedSet = new Set(JSON.parse(localStorage.getItem("dsa_completed") || "[]"));
 let savedCode = JSON.parse(localStorage.getItem("dsa_code") || "{}");
+let activityMap = JSON.parse(localStorage.getItem("dsa_activity") || "{}");
+let dailyGoal = 3;
+let githubConnected = false;
+
+let traceSteps = [];
+let traceIdx = 0;
+let tracePlaying = false;
 
 const $ = (id) => document.getElementById(id);
+
+function getEditorCode() {
+  return monacoEditor ? monacoEditor.getValue() : $("code-editor-fallback").value;
+}
+
+function setEditorCode(val) {
+  if (monacoEditor) monacoEditor.setValue(val);
+  else $("code-editor-fallback").value = val;
+}
+
+function initMonacoEditor() {
+  if (typeof require === "undefined") {
+    $("editor-container").classList.add("hidden");
+    $("code-editor-fallback").classList.remove("hidden");
+    return;
+  }
+  require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" } });
+  require(["vs/editor/editor.main"], () => {
+    monacoEditor = monaco.editor.create($("editor-container"), {
+      value: currentLesson ? (savedCode[currentLesson.id] ?? currentLesson.starter_code) : "",
+      language: "python",
+      theme: "vs-dark",
+      automaticLayout: true,
+      minimap: { enabled: false },
+      fontSize: 14,
+      tabSize: 4,
+      insertSpaces: true,
+    });
+    monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => $("btn-check").click());
+  });
+}
 
 async function initPyodideRuntime() {
   try {
     pyodide = await loadPyodide();
-    $("py-status").textContent = "Python Ready (Browser)";
+    $("py-status").textContent = "Python Ready";
     $("py-status").className = "badge badge-ok";
     if ($("console-output").textContent.startsWith("Loading Python")) {
       $("console-output").textContent = "Ready! Write your Python code and click 'Check Tests'.";
@@ -52,17 +91,46 @@ async function syncFromServer() {
   isPro = data.is_pro;
   completedSet = new Set(data.completed_lessons);
   savedCode = data.saved_code;
-  updateAuthUI();
+  activityMap = data.activity || {};
+  dailyGoal = data.daily_goal || 3;
+  githubConnected = Boolean(data.github_connected);
+  updateAuthUI(data.today_count, data.streak);
 }
 
-function updateAuthUI() {
+function todayKey() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function updateAuthUI(todayCount = null, streak = null) {
   $("btn-auth").textContent = authToken ? userEmail.split("@")[0] : "Sign In";
   $("btn-auth").disabled = Boolean(authToken);
   $("btn-logout").classList.toggle("hidden", !authToken);
   $("plan-badge").textContent = isPro ? "PRO PLAN" : "FREE TIER";
   $("plan-badge").className = isPro ? "badge badge-pro" : "badge badge-free";
   $("btn-upgrade").classList.toggle("hidden", isPro);
+  $("btn-github").textContent = githubConnected ? "GitHub Connected" : "Connect GitHub";
+
+  const tc = todayCount !== null ? todayCount : (activityMap[todayKey()] || 0);
+  const st = streak !== null ? streak : 0;
+  $("streak-badge").textContent = `Today: ${tc}/${dailyGoal} • Streak: ${st}d`;
+  renderHeatmap();
   updateOverallProgress();
+}
+
+function renderHeatmap() {
+  const grid = $("heatmap-grid");
+  if (!grid) return;
+  const cells = [];
+  const now = new Date();
+  for (let i = 83; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(now.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    const cnt = activityMap[key] || 0;
+    const cls = cnt >= 3 ? "heat-3" : cnt === 2 ? "heat-2" : cnt === 1 ? "heat-1" : "";
+    cells.push(`<div class="heat-cell ${cls}" title="${key}: ${cnt} solved"></div>`);
+  }
+  grid.innerHTML = cells.join("");
 }
 
 function updateOverallProgress() {
@@ -72,13 +140,8 @@ function updateOverallProgress() {
 
 function populateSelectors() {
   const pSel = $("phase-select");
-  pSel.innerHTML = curriculum.phases
-    .map((p) => `<option value="${p.id}">${p.title}</option>`)
-    .join("");
-  pSel.onchange = () => {
-    populateTopics();
-    renderProgramList();
-  };
+  pSel.innerHTML = curriculum.phases.map((p) => `<option value="${p.id}">${p.title}</option>`).join("");
+  pSel.onchange = () => { populateTopics(); renderProgramList(); };
   $("topic-select").onchange = renderProgramList;
   $("diff-select").onchange = renderProgramList;
   $("search-input").oninput = renderProgramList;
@@ -100,15 +163,12 @@ function renderProgramList() {
     : curriculum.lessons.filter((l) => l.topic_id === tid);
   if (diff !== "All") items = items.filter((l) => l.difficulty === diff);
 
-  $("program-list").innerHTML = items
-    .slice(0, 45)
-    .map((l) => {
-      const done = completedSet.has(l.id) ? "[Done] " : "";
-      const lock = l.locked ? "[PRO] " : "";
-      const active = currentLesson && currentLesson.id === l.id ? "active" : "";
-      return `<button class="prog-btn ${active}" data-id="${l.id}">${lock}${done}${l.title}</button>`;
-    })
-    .join("");
+  $("program-list").innerHTML = items.slice(0, 45).map((l) => {
+    const done = completedSet.has(l.id) ? "[Done] " : "";
+    const lock = l.locked ? "[PRO] " : "";
+    const active = currentLesson && currentLesson.id === l.id ? "active" : "";
+    return `<button class="prog-btn ${active}" data-id="${l.id}">${lock}${done}${l.title}</button>`;
+  }).join("");
 
   document.querySelectorAll(".prog-btn").forEach((btn) => {
     btn.onclick = () => selectLesson(btn.dataset.id);
@@ -139,8 +199,7 @@ function selectLesson(id) {
   hintsRevealed = 0;
   solutionRevealed = false;
   renderHints();
-
-  $("code-editor").value = savedCode[l.id] ?? l.starter_code;
+  setEditorCode(savedCode[l.id] ?? l.starter_code);
   $("stdin-input").value = l.test_cases[0] ? l.test_cases[0].stdin : "";
   $("btn-next-lesson").classList.add("hidden");
 }
@@ -159,10 +218,8 @@ async function runPythonInBrowser(code, stdinText) {
 import builtins, io, sys, traceback
 _lines = iter(${JSON.stringify(stdinText)}.splitlines())
 def _fake_input(prompt=""):
-    try:
-        return next(_lines)
-    except StopIteration:
-        raise EOFError("EOF when reading a line")
+    try: return next(_lines)
+    except StopIteration: raise EOFError("EOF when reading a line")
 builtins.input = _fake_input
 _out = io.StringIO()
 sys.stdout = _out
@@ -178,29 +235,146 @@ _out.getvalue(), _err
   return { stdout: stdout.trim(), error: error.trim() };
 }
 
+// ---- Visualizer in Pyodide ----
+$("btn-trace").onclick = async () => {
+  if (!pyodide) return;
+  const code = getEditorCode();
+  const stdinText = $("stdin-input").value;
+  const driver = `
+import builtins, io, json, sys
+_lines_in = iter(${JSON.stringify(stdinText)}.splitlines())
+builtins.input = lambda p="": next(_lines_in)
+_src_lines = ${JSON.stringify(code)}.splitlines()
+_steps = []
+def _ser(v, d=0):
+    if d > 2: return repr(v)
+    if v is None or isinstance(v, (bool, int, float, str)): return v
+    if isinstance(v, (list, tuple)): return [_ser(x, d+1) for x in v[:12]]
+    if isinstance(v, dict): return {str(k): _ser(val, d+1) for k, val in list(v.items())[:10]}
+    return repr(v)
+def _tr(frame, event, arg):
+    if frame.f_code.co_filename != "<user_code>": return None
+    if event == "line" and len(_steps) < 200:
+        ln = frame.f_lineno
+        loc = {k: _ser(v) for k, v in frame.f_locals.items() if not k.startswith("__") and not callable(v) and not isinstance(v, type)}
+        _steps.append({"line": ln, "code": _src_lines[ln-1] if 1 <= ln <= len(_src_lines) else "", "locals": loc})
+    return _tr
+sys.stdout = io.StringIO()
+try:
+    c = compile(${JSON.stringify(code)}, "<user_code>", "exec")
+    sys.settrace(_tr)
+    exec(c, {"__name__": "__main__"})
+except Exception as e:
+    pass
+finally:
+    sys.settrace(None)
+json.dumps(_steps)
+`;
+  const raw = await pyodide.runPythonAsync(driver);
+  traceSteps = JSON.parse(raw);
+  traceIdx = 0;
+  tracePlaying = false;
+  renderTraceCanvas();
+};
+
+function renderTraceCanvas() {
+  const canvas = $("viz-canvas");
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!traceSteps.length) {
+    $("viz-step-label").textContent = "No trace steps captured.";
+    return;
+  }
+  const st = traceSteps[traceIdx];
+  $("viz-step-label").textContent = `Step ${traceIdx + 1}/${traceSteps.length} | Line ${st.line}: ${st.code.trim()}`;
+
+  let y = 24;
+  const ptrNames = new Set(["i", "j", "k", "l", "r", "left", "right", "lo", "hi", "mid", "w"]);
+  const ptrs = {};
+  for (const [k, v] of Object.entries(st.locals)) {
+    if (ptrNames.has(k) && typeof v === "number") ptrs[k] = v;
+  }
+  for (const [k, v] of Object.entries(st.locals)) {
+    if (Array.isArray(v)) {
+      ctx.fillStyle = "#93c5fd";
+      ctx.font = "bold 12px Consolas";
+      ctx.fillText(`${k}:`, 14, y);
+      y += 10;
+      v.slice(0, 8).forEach((item, idx) => {
+        const x = 14 + idx * 48;
+        ctx.fillStyle = "#1e293b";
+        ctx.strokeStyle = "#3b82f6";
+        ctx.fillRect(x, y, 42, 28);
+        ctx.strokeRect(x, y, 42, 28);
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillText(String(item).slice(0, 5), x + 8, y + 18);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(String(idx), x + 16, y + 40);
+        const matched = Object.entries(ptrs).filter(([, pv]) => pv === idx).map(([pk]) => pk);
+        if (matched.length) {
+          ctx.fillStyle = "#4ade80";
+          ctx.fillText("^" + matched.join(","), x + 6, y + 54);
+        }
+      });
+      y += 72;
+    }
+  }
+  const scalars = Object.entries(st.locals)
+    .filter(([, v]) => !Array.isArray(v))
+    .map(([k, v]) => `${k}=${JSON.stringify(v)}`);
+  if (scalars.length) {
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "12px Consolas";
+    ctx.fillText("Vars: " + scalars.join(" | "), 14, y + 10, canvas.width - 28);
+  }
+}
+
+$("btn-trace-prev").onclick = () => { if (traceIdx > 0) { traceIdx--; renderTraceCanvas(); } };
+$("btn-trace-next").onclick = () => { if (traceIdx + 1 < traceSteps.length) { traceIdx++; renderTraceCanvas(); } };
+$("btn-trace-play").onclick = () => {
+  tracePlaying = !tracePlaying;
+  if (tracePlaying) {
+    const step = () => {
+      if (!tracePlaying || traceIdx + 1 >= traceSteps.length) { tracePlaying = false; return; }
+      traceIdx++; renderTraceCanvas(); setTimeout(step, 550);
+    };
+    step();
+  }
+};
+
 async function persistProgress(lessonId, code, completed) {
+  const wasNew = completed && !completedSet.has(lessonId);
   savedCode[lessonId] = code;
   if (completed) completedSet.add(lessonId);
+  if (wasNew) activityMap[todayKey()] = (activityMap[todayKey()] || 0) + 1;
   localStorage.setItem("dsa_code", JSON.stringify(savedCode));
   localStorage.setItem("dsa_completed", JSON.stringify([...completedSet]));
-  updateOverallProgress();
-  renderProgramList();
+  localStorage.setItem("dsa_activity", JSON.stringify(activityMap));
+
   if (authToken) {
-    await fetch("/api/progress/save", {
+    const res = await fetch("/api/progress/save", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
       body: JSON.stringify({ lesson_id: lessonId, code, completed }),
     });
+    if (res.ok) {
+      const d = await res.json();
+      activityMap = d.activity || activityMap;
+      updateAuthUI(d.today_count, d.streak);
+    }
+  } else {
+    updateAuthUI();
   }
+  renderProgramList();
 }
 
 $("btn-run").onclick = async () => {
-  const res = await runPythonInBrowser($("code-editor").value, $("stdin-input").value);
+  const res = await runPythonInBrowser(getEditorCode(), $("stdin-input").value);
   $("console-output").textContent = res.error ? `Error:\n${res.error}` : (res.stdout || "(no output)");
 };
 
 $("btn-check").onclick = async () => {
-  const code = $("code-editor").value;
+  const code = getEditorCode();
   let passed = 0;
   const out = [];
   for (let i = 0; i < currentLesson.test_cases.length; i++) {
@@ -218,12 +392,10 @@ $("btn-check").onclick = async () => {
     }
   }
   const allPassed = passed === currentLesson.test_cases.length && passed > 0;
+  out.unshift(`Test Results: ${passed} / ${currentLesson.test_cases.length} passed\n`);
   if (allPassed) {
-    out.unshift(`Test Results: ${passed} / ${currentLesson.test_cases.length} passed\n`);
     out.push("\nAwesome work! Program marked complete!");
     $("btn-next-lesson").classList.remove("hidden");
-  } else {
-    out.unshift(`Test Results: ${passed} / ${currentLesson.test_cases.length} passed\n`);
   }
 
   await persistProgress(currentLesson.id, code, allPassed);
@@ -235,6 +407,18 @@ $("btn-check").onclick = async () => {
   const rev = await revRes.json();
   out.push("\n--- Smart Mentor Review ---");
   rev.notes.forEach((n) => out.push(`• ${n}`));
+
+  if (allPassed && authToken && githubConnected) {
+    const ghRes = await fetch("/api/github/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ lesson_id: currentLesson.id, code }),
+    });
+    if (ghRes.ok) {
+      const ghData = await ghRes.json();
+      out.push(`\n[GitHub] Auto-pushed to ${ghData.path}`);
+    }
+  }
   $("console-output").textContent = out.join("\n");
 };
 
@@ -245,23 +429,12 @@ $("btn-scaffold").onclick = async () => {
     body: JSON.stringify({ lesson_id: currentLesson.id, code: "" }),
   });
   const data = await res.json();
-  $("code-editor").value = data.scaffold;
+  setEditorCode(data.scaffold);
 };
 
-$("btn-reset").onclick = () => {
-  $("code-editor").value = currentLesson.starter_code;
-};
-
-$("btn-next-hint").onclick = () => {
-  if (hintsRevealed < currentLesson.hints.length) hintsRevealed++;
-  renderHints();
-};
-
-$("btn-show-sol").onclick = () => {
-  solutionRevealed = true;
-  renderHints();
-};
-
+$("btn-reset").onclick = () => setEditorCode(currentLesson.starter_code);
+$("btn-next-hint").onclick = () => { if (hintsRevealed < currentLesson.hints.length) hintsRevealed++; renderHints(); };
+$("btn-show-sol").onclick = () => { solutionRevealed = true; renderHints(); };
 $("btn-next-lesson").onclick = () => {
   const idx = curriculum.lessons.findIndex((l) => l.id === currentLesson.id);
   if (idx + 1 < curriculum.lessons.length) selectLesson(curriculum.lessons[idx + 1].id);
@@ -275,69 +448,49 @@ document.querySelectorAll(".tab").forEach((t) => {
   };
 });
 
-$("code-editor").addEventListener("keydown", (e) => {
-  if (e.key === "Tab") {
-    e.preventDefault();
-    document.execCommand("insertText", false, "    ");
-  } else if (e.key === "Enter") {
-    e.preventDefault();
-    const ta = e.target;
-    const pos = ta.selectionStart;
-    const lineStart = ta.value.lastIndexOf("\n", pos - 1) + 1;
-    const currentLine = ta.value.slice(lineStart, pos);
-    const leading = currentLine.match(/^ */)[0].length;
-    const extra = currentLine.trimEnd().endsWith(":") ? 4 : 0;
-    document.execCommand("insertText", false, "\n" + " ".repeat(leading + extra));
-  } else if (e.ctrlKey && e.key === "Enter") {
-    e.preventDefault();
-    $("btn-check").click();
-  }
-});
-
-// Auth & Upgrade modals
+// Modals
 $("btn-auth").onclick = () => $("auth-modal").classList.remove("hidden");
 $("btn-auth-close").onclick = () => $("auth-modal").classList.add("hidden");
 $("btn-upgrade").onclick = () => $("upgrade-modal").classList.remove("hidden");
 $("btn-upgrade-close").onclick = () => $("upgrade-modal").classList.add("hidden");
+$("btn-github").onclick = () => {
+  if (!authToken) { $("auth-modal").classList.remove("hidden"); return; }
+  $("github-modal").classList.remove("hidden");
+};
+$("btn-gh-close").onclick = () => $("github-modal").classList.add("hidden");
+
+$("btn-gh-save").onclick = async () => {
+  const res = await fetch("/api/github/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+    body: JSON.stringify({ github_repo: $("gh-repo").value, github_token: $("gh-token").value }),
+  });
+  const d = await res.json();
+  if (!res.ok) { $("gh-error").textContent = d.detail || "Failed"; return; }
+  githubConnected = true;
+  $("github-modal").classList.add("hidden");
+  updateAuthUI();
+};
 
 $("btn-logout").onclick = async () => {
-  if (authToken) {
-    await fetch("/api/auth/logout", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${authToken}` },
-    });
-  }
-  authToken = "";
-  userEmail = "";
-  isPro = false;
-  completedSet = new Set();
-  savedCode = {};
-  localStorage.removeItem("dsa_token");
-  localStorage.removeItem("dsa_email");
-  localStorage.removeItem("dsa_pro");
-  localStorage.removeItem("dsa_completed");
-  localStorage.removeItem("dsa_code");
-  updateAuthUI();
+  if (authToken) await fetch("/api/auth/logout", { method: "POST", headers: { Authorization: `Bearer ${authToken}` } });
+  authToken = ""; userEmail = ""; isPro = false; githubConnected = false;
+  completedSet = new Set(); savedCode = {}; activityMap = {};
+  localStorage.clear();
+  updateAuthUI(0, 0);
   currentLesson = null;
   await fetchCurriculum();
 };
 
 async function submitAuth(endpoint) {
-  const email = $("auth-email").value.trim();
-  const password = $("auth-pass").value;
   const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email: $("auth-email").value.trim(), password: $("auth-pass").value }),
   });
   const data = await res.json();
-  if (!res.ok) {
-    $("auth-error").textContent = data.detail || "Auth failed";
-    return;
-  }
-  authToken = data.token;
-  userEmail = data.email;
-  isPro = data.is_pro;
+  if (!res.ok) { $("auth-error").textContent = data.detail || "Auth failed"; return; }
+  authToken = data.token; userEmail = data.email; isPro = data.is_pro;
   localStorage.setItem("dsa_token", authToken);
   localStorage.setItem("dsa_email", userEmail);
   localStorage.setItem("dsa_pro", isPro ? "1" : "0");
@@ -350,17 +503,10 @@ $("btn-login-submit").onclick = () => submitAuth("/api/auth/login");
 $("btn-reg-submit").onclick = () => submitAuth("/api/auth/register");
 
 $("btn-activate-pro").onclick = async () => {
-  if (!authToken) {
-    $("upgrade-msg").textContent = "Please sign in first (click Sign In) to activate Pro.";
-    return;
-  }
-  const res = await fetch("/api/upgrade", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${authToken}` },
-  });
+  if (!authToken) { $("upgrade-msg").textContent = "Please sign in first to activate Pro."; return; }
+  const res = await fetch("/api/upgrade", { method: "POST", headers: { Authorization: `Bearer ${authToken}` } });
   if (res.ok) {
-    isPro = true;
-    localStorage.setItem("dsa_pro", "1");
+    isPro = true; localStorage.setItem("dsa_pro", "1");
     $("upgrade-modal").classList.add("hidden");
     updateAuthUI();
     await fetchCurriculum();
@@ -368,8 +514,14 @@ $("btn-activate-pro").onclick = async () => {
 };
 
 (async () => {
+  initMonacoEditor();
   await syncFromServer();
   updateAuthUI();
   await fetchCurriculum();
   initPyodideRuntime();
+  const bill = await (await fetch("/api/billing/config")).json();
+  if (bill.stripe_checkout_url) {
+    $("btn-stripe-pay").classList.remove("hidden");
+    $("btn-stripe-pay").onclick = () => window.open(bill.stripe_checkout_url, "_blank");
+  }
 })();
