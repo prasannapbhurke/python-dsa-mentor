@@ -46,6 +46,8 @@ function initMonacoEditor() {
       fontSize: 14,
       tabSize: 4,
       insertSpaces: true,
+      useTabStops: true,
+      guides: { indentation: true, bracketPairs: true },
     });
     monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => $("btn-check").click());
     monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => $("btn-run").click());

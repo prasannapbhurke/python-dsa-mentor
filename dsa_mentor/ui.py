@@ -382,6 +382,7 @@ class DSAMentorApp(ctk.CTk):
         self.code_editor.grid(row=0, column=1, sticky="nsew")
         self.code_editor.bind("<Tab>", self._insert_tab_spaces)
         self.code_editor.bind("<Shift-Tab>", self._unindent_line)
+        self.code_editor.bind("<BackSpace>", self._smart_backspace)
         self.code_editor.bind("<Return>", self._auto_indent_return)
         self.code_editor.bind("<Control-Return>", lambda _e: (self._run_tests(), "break")[1])
         self.code_editor.bind("<Control-r>", lambda _e: (self._run_custom(), "break")[1])
@@ -396,7 +397,9 @@ class DSAMentorApp(ctk.CTk):
         self.code_editor.bind("<Control-equal>", lambda _e: (self._change_font(1), "break")[1])
         self.code_editor.bind("<Control-minus>", lambda _e: (self._change_font(-1), "break")[1])
         self.code_editor.bind("<KeyRelease>", self._on_code_modified)
-        self.code_editor.bind("<MouseWheel>", lambda _e: self.after(10, self._update_line_numbers))
+        self.code_editor.bind("<MouseWheel>", lambda _e: self.after(10, self._refresh_editor_overlays))
+        self.code_editor.bind("<Configure>", lambda _e: self.after(10, self._refresh_editor_overlays))
+        self._indent_guides: List[tk.Frame] = []
 
         ctk.CTkLabel(
             self.editor_pane, text="Custom Input (stdin) — used by 'Run Custom' & 'Trace Code':",
@@ -702,7 +705,7 @@ class DSAMentorApp(ctk.CTk):
         code = self.store.saved_code.get(lesson.id, lesson.starter_code)
         self.code_editor.delete("1.0", "end")
         self.code_editor.insert("1.0", code)
-        self._update_line_numbers()
+        self._refresh_editor_overlays()
 
         sample_stdin = lesson.test_cases[0].stdin if lesson.test_cases else ""
         self.stdin_box.delete("1.0", "end")
@@ -798,8 +801,21 @@ class DSAMentorApp(ctk.CTk):
 
     def _insert_tab_spaces(self, _event: tk.Event) -> str:
         self.code_editor.insert("insert", "    ")
-        self._update_line_numbers()
+        self._refresh_editor_overlays()
         return "break"
+
+    def _smart_backspace(self, _event: tk.Event) -> Optional[str]:
+        """Delete a full 4-space indent stop when cursor is in leading whitespace."""
+        if self.code_editor.tag_ranges("sel"):
+            return None
+        line_start = self.code_editor.index("insert linestart")
+        before = self.code_editor.get(line_start, "insert")
+        if before and before.strip(" ") == "":
+            remove = len(before) % 4 or 4
+            self.code_editor.delete(f"insert - {remove} chars", "insert")
+            self.after(5, self._refresh_editor_overlays)
+            return "break"
+        return None
 
     def _unindent_line(self, _event: tk.Event) -> str:
         """Remove up to 4 leading spaces from the current line (Shift+Tab)."""
@@ -854,14 +870,53 @@ class DSAMentorApp(ctk.CTk):
         leading = len(line_text) - len(line_text.lstrip(" "))
         extra = 4 if line_text.rstrip().endswith(":") else 0
         self.code_editor.insert("insert", "\n" + " " * (leading + extra))
-        self.after(10, self._update_line_numbers)
+        self.after(10, self._refresh_editor_overlays)
         return "break"
 
     def _change_font(self, delta: int) -> None:
         self.editor_font_size = max(11, min(22, self.editor_font_size + delta))
         self.code_editor.configure(font=ctk.CTkFont(family="Consolas", size=self.editor_font_size))
         self.line_numbers.configure(font=("Consolas", self.editor_font_size))
+        self._refresh_editor_overlays()
+
+    def _refresh_editor_overlays(self) -> None:
         self._update_line_numbers()
+        self._update_indent_guides()
+
+    def _update_indent_guides(self) -> None:
+        """Draw subtle VS Code-style vertical indent guide lines on visible indented lines."""
+        tb = self.code_editor._textbox
+        used = 0
+        try:
+            import tkinter.font as tkfont
+            fnt = tkfont.Font(font=tb.cget("font"))
+            space4_w = fnt.measure("    ")
+            x_pad = tb.winfo_x() + int(tb.cget("padx") or 0) + 4
+        except Exception:
+            return
+
+        total_lines = int(self.code_editor.index("end-1c").split(".")[0])
+        for ln in range(1, min(total_lines + 1, 120)):
+            info = tb.dlineinfo(f"{ln}.0")
+            if not info:
+                continue
+            _x, y, _w, h, _base = info
+            line_txt = self.code_editor.get(f"{ln}.0", f"{ln}.0 lineend")
+            if not line_txt.strip():
+                continue
+            leading = len(line_txt) - len(line_txt.lstrip(" "))
+            levels = leading // 4
+            for lvl in range(1, levels + 1):
+                gx = x_pad + (lvl - 1) * space4_w
+                if used >= len(self._indent_guides):
+                    bar = tk.Frame(tb, width=1, bg="#2D3748")
+                    self._indent_guides.append(bar)
+                bar = self._indent_guides[used]
+                bar.place(x=gx, y=y, width=1, height=h)
+                used += 1
+
+        for idx in range(used, len(self._indent_guides)):
+            self._indent_guides[idx].place_forget()
 
     def _update_line_numbers(self) -> None:
         total_lines = int(self.code_editor.index("end-1c").split(".")[0])
@@ -872,7 +927,7 @@ class DSAMentorApp(ctk.CTk):
         self.line_numbers.configure(state="disabled")
 
     def _on_code_modified(self, _event: tk.Event) -> None:
-        self._update_line_numbers()
+        self._refresh_editor_overlays()
         self.store.set_code(self.current_lesson.id, self.code_editor.get("1.0", "end-1c"))
 
     def _insert_scaffold(self) -> None:
