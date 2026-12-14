@@ -16,13 +16,19 @@ class DataStructureCanvas(tk.Canvas):
         kwargs.setdefault("height", 210)
         super().__init__(master, **kwargs)
 
-    def render_state(self, locals_repr: Dict[str, Any]) -> None:
-        """Render the primary data structures and scalar variables."""
+    def render_state(
+        self, locals_repr: Dict[str, Any], step_active: bool = False, stdout: str = ""
+    ) -> None:
+        """Render the primary data structures, scalar variables, and stdout."""
         self.delete("all")
-        if not locals_repr:
+        if not locals_repr and not stdout:
+            msg = (
+                "(No variables assigned yet — click 'Next >' to step forward)"
+                if step_active
+                else "Click 'Trace Code' to step through variables and structures."
+            )
             self.create_text(
-                16, 20, anchor="nw", fill="#A0AEC0", font=("Consolas", 11),
-                text="Click 'Trace Code' to step through variables and structures."
+                16, 20, anchor="nw", fill="#A0AEC0", font=("Consolas", 11), text=msg, width=420
             )
             return
 
@@ -61,6 +67,12 @@ class DataStructureCanvas(tk.Canvas):
             self.create_text(
                 14, y, anchor="nw", fill="#E2E8F0", font=("Consolas", 11),
                 text="Variables: " + "  |  ".join(scalars), width=460
+            )
+            y += 28
+        if stdout.strip():
+            self.create_text(
+                14, y, anchor="nw", fill="#68D391", font=("Consolas", 11),
+                text="Output: " + stdout.strip(), width=460
             )
 
     def _draw_array(self, name: str, arr: List[Any], pointers: Dict[str, int], y: int) -> int:

@@ -73,12 +73,12 @@ def tracer(frame, event, arg):
     global truncated
     if frame.f_code.co_filename != "<user_code>":
         return None
-    if event == "line":
+    if event in ("line", "return"):
         if len(steps) >= max_steps:
             truncated = True
             return None
         ln = frame.f_lineno
-        src = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+        src = "(end of program)" if event == "return" else (lines[ln - 1] if 1 <= ln <= len(lines) else "")
         loc = {}
         for k, val in frame.f_locals.items():
             if k.startswith("__") or callable(val) or isinstance(val, type):
@@ -133,12 +133,12 @@ def _trace_in_process(code: str, stdin_text: str, max_steps: int) -> TraceResult
         nonlocal truncated
         if frame.f_code.co_filename != "<user_code>":
             return None
-        if event == "line":
+        if event in ("line", "return"):
             if len(steps) >= max_steps:
                 truncated = True
                 return None
             ln = frame.f_lineno
-            src = lines[ln - 1] if 1 <= ln <= len(lines) else ""
+            src = "(end of program)" if event == "return" else (lines[ln - 1] if 1 <= ln <= len(lines) else "")
             loc = {
                 k: serialize_val(val)
                 for k, val in frame.f_locals.items()

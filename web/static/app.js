@@ -254,26 +254,33 @@ def _ser(v, d=0):
     return repr(v)
 def _tr(frame, event, arg):
     if frame.f_code.co_filename != "<user_code>": return None
-    if event == "line" and len(_steps) < 200:
+    if event in ("line", "return") and len(_steps) < 200:
         ln = frame.f_lineno
+        src = "(end of program)" if event == "return" else (_src_lines[ln-1] if 1 <= ln <= len(_src_lines) else "")
         loc = {k: _ser(v) for k, v in frame.f_locals.items() if not k.startswith("__") and not callable(v) and not isinstance(v, type)}
-        _steps.append({"line": ln, "code": _src_lines[ln-1] if 1 <= ln <= len(_src_lines) else "", "locals": loc})
+        _steps.append({"line": ln, "code": src, "locals": loc, "stdout": _out.getvalue()})
     return _tr
-sys.stdout = io.StringIO()
+_out = io.StringIO()
+sys.stdout = _out
+_err = ""
 try:
     c = compile(${JSON.stringify(code)}, "<user_code>", "exec")
     sys.settrace(_tr)
     exec(c, {"__name__": "__main__"})
 except Exception as e:
-    pass
+    _err = f"{type(e).__name__}: {e}"
 finally:
     sys.settrace(None)
-json.dumps(_steps)
+json.dumps({"steps": _steps, "error": _err})
 `;
   const raw = await pyodide.runPythonAsync(driver);
-  traceSteps = JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  traceSteps = parsed.steps || [];
   traceIdx = 0;
   tracePlaying = false;
+  if (parsed.error && !traceSteps.length) {
+    $("viz-step-label").textContent = "Trace Error: " + parsed.error;
+  }
   renderTraceCanvas();
 };
 
@@ -326,6 +333,17 @@ function renderTraceCanvas() {
     ctx.fillStyle = "#e2e8f0";
     ctx.font = "12px Consolas";
     ctx.fillText("Vars: " + scalars.join(" | "), 14, y + 10, canvas.width - 28);
+    y += 26;
+  } else if (!Object.values(st.locals).some((v) => Array.isArray(v))) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "12px Consolas";
+    ctx.fillText("(No variables yet — click 'Next >' to step forward)", 14, y + 10);
+    y += 26;
+  }
+  if (st.stdout && st.stdout.trim()) {
+    ctx.fillStyle = "#4ade80";
+    ctx.font = "12px Consolas";
+    ctx.fillText("Output: " + st.stdout.trim(), 14, y + 10, canvas.width - 28);
   }
 }
 

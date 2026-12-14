@@ -532,7 +532,7 @@ class DSAMentorApp(ctk.CTk):
         self.viz_step_label.configure(
             text=f"Step {self.trace_idx + 1}/{len(self.trace_steps)}  |  Line {step.line_no}: {step.code_line.strip()}"
         )
-        self.viz_canvas.render_state(step.locals_repr)
+        self.viz_canvas.render_state(step.locals_repr, step_active=True, stdout=step.stdout)
 
     def _trace_prev(self) -> None:
         if self.trace_steps and self.trace_idx > 0:
