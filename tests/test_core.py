@@ -175,6 +175,20 @@ def test_settings_and_configure_remote(tmp_path: Path) -> None:
     assert ok, msg
 
 
+def test_in_process_frozen_fallback() -> None:
+    """In-process runner and tracer (used by .exe) should handle print, input, and errors."""
+    from dsa_mentor.runner import _run_in_process
+    from dsa_mentor.tracer import _trace_in_process
+
+    res = _run_in_process('name = input()\nprint("Hi", name)\n', "World\n", 2.0)
+    assert res.returncode == 0
+    assert res.stdout.strip() == "Hi World"
+
+    tr = _trace_in_process('x = 10\nprint(x * 2)\n', "", 50)
+    assert tr.error == ""
+    assert tr.steps[-1].locals_repr["x"] == 10
+
+
 def test_ui_instantiation_smoke() -> None:
     """Verify the CustomTkinter window initializes and cleans up without errors."""
     from dsa_mentor.ui import DSAMentorApp

@@ -1,7 +1,6 @@
 """Runtime path and Python interpreter resolution (works both from source and PyInstaller .exe)."""
 
 from pathlib import Path
-import shutil
 import sys
 
 
@@ -13,7 +12,7 @@ def get_app_dir() -> Path:
 
 
 def get_python_executable() -> str | None:
-    """Return a Python interpreter path for subprocesses, or None if frozen without system Python."""
-    if not getattr(sys, "frozen", False):
-        return sys.executable
-    return shutil.which("python") or shutil.which("python3")
+    """Return sys.executable when running from source, or None when frozen in .exe."""
+    if getattr(sys, "frozen", False):
+        return None
+    return sys.executable
