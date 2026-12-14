@@ -120,7 +120,10 @@ def _init_db(db_path: Path) -> None:
 def create_app(db_path: Optional[Path] = None) -> FastAPI:
     """Create the FastAPI application with an optional custom SQLite DB path."""
     if db_path is None:
-        db_path = Path(__file__).resolve().parent.parent / "data" / "web_saas.db"
+        if os.getenv("VERCEL"):
+            db_path = Path("/tmp/web_saas.db")
+        else:
+            db_path = Path(__file__).resolve().parent.parent / "data" / "web_saas.db"
     _init_db(db_path)
 
     app = FastAPI(title="Python + DSA Mentor Web SaaS")
