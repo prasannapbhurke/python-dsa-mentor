@@ -359,7 +359,11 @@ LESSONS: List[Lesson] = [
         "Slab pricing: first 100 units @ ₹5/unit, next 100 units (101-200) @ ₹7/unit, above 200 @ ₹10/unit.",
         "Utility bills charge higher rates as usage crosses each tier.",
         "units = 250 -> 100*5 + 100*7 + 50*10 = 500 + 700 + 500 = 1700",
-        "Read integer `units`. Print total bill using slabs: 0-100: 5, 101-200: 7, >200: 10.",
+        "Read integer `units`. Calculate the progressive electricity bill:\n"
+        "• First 100 units: 5 per unit\n"
+        "• Next 100 units (101 to 200): 7 per unit\n"
+        "• Remaining units above 200: 10 per unit\n"
+        "Print only the total bill amount.",
         'units = int(input())\n',
         ["If `units <= 100`: `units * 5`.", "Elif `units <= 200`: `100 * 5 + (units - 100) * 7`.", "Else: `100 * 5 + 100 * 7 + (units - 200) * 10`."],
         'units = int(input())\nif units <= 100:\n    bill = units * 5\nelif units <= 200:\n    bill = 100 * 5 + (units - 100) * 7\nelse:\n    bill = 100 * 5 + 100 * 7 + (units - 200) * 10\nprint(bill)\n',

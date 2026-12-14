@@ -17,6 +17,7 @@ __all__ = [
     "get_topics_for_phase",
     "get_lessons_for_topic",
     "search_lessons",
+    "format_challenge",
 ]
 
 MASTERY_CRITERIA: List[str] = [
@@ -97,3 +98,43 @@ def search_lessons(query: str) -> List[Lesson]:
     if not q:
         return []
     return [l for l in LESSONS if q in l.title.lower() or q in l.concept.lower()]
+
+
+def _clean_md(text: str) -> str:
+    """Remove raw markdown backticks so text reads cleanly in plain text widgets."""
+    return text.replace("`", "")
+
+
+def format_challenge(lesson: Lesson) -> str:
+    """Build a clear, beginner-friendly challenge view with examples and dry run for any lesson."""
+    parts: List[str] = []
+
+    # 1. Task description (strip inline Example: if we are rendering full examples below)
+    prob = _clean_md(lesson.problem).strip()
+    parts.append(f"TASK\n{prob}")
+
+    # 2. Concept & Real-Life Analogy
+    parts.append(
+        f"WHAT YOU NEED TO KNOW\n{_clean_md(lesson.concept).strip()}\n\n"
+        f"Real-Life Analogy: {_clean_md(lesson.real_life).strip()}"
+    )
+
+    # 3. Concrete Input -> Output Examples from test_cases
+    if lesson.test_cases:
+        ex_lines = ["EXAMPLES"]
+        for idx, tc in enumerate(lesson.test_cases[:3], start=1):
+            ex_lines.append(f"\nExample {idx} ({tc.description}):")
+            if tc.stdin.strip():
+                indented_in = "\n".join(f"    {ln}" for ln in tc.stdin.strip().splitlines())
+                ex_lines.append(f"  Input:\n{indented_in}")
+            else:
+                ex_lines.append("  Input: (none)")
+            indented_out = "\n".join(f"    {ln}" for ln in tc.expected.strip().splitlines())
+            ex_lines.append(f"  Output:\n{indented_out}")
+        parts.append("\n".join(ex_lines))
+
+    # 4. Step-by-step Dry Run
+    if lesson.visual_dry_run.strip():
+        parts.append(f"STEP-BY-STEP WALKTHROUGH\n{_clean_md(lesson.visual_dry_run).strip()}")
+
+    return "\n\n" + ("\n\n" + "-" * 44 + "\n\n").join(parts) if False else ("\n\n" + "-" * 44 + "\n\n").join(parts)

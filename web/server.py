@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
 
-from dsa_mentor.curriculum import LESSONS, PHASES, TOPICS
+from dsa_mentor.curriculum import LESSONS, PHASES, TOPICS, format_challenge
 from dsa_mentor.reviewer import review_code
 from dsa_mentor.scaffold import build_scaffold
 
@@ -161,10 +161,10 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                     "difficulty": l.difficulty,
                     "is_pro": l.phase_id not in FREE_PHASES,
                     "locked": (l.phase_id not in FREE_PHASES) and not is_pro_user,
-                    "concept": l.concept,
-                    "real_life": l.real_life,
-                    "visual_dry_run": l.visual_dry_run,
-                    "problem": l.problem,
+                    "concept": l.concept.replace("`", ""),
+                    "real_life": l.real_life.replace("`", ""),
+                    "visual_dry_run": l.visual_dry_run.replace("`", ""),
+                    "problem": format_challenge(l),
                     "starter_code": l.starter_code,
                     "hints": l.hints,
                     "solution": l.solution if (l.phase_id in FREE_PHASES or is_pro_user) else "",

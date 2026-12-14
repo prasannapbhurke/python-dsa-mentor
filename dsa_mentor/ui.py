@@ -15,6 +15,7 @@ from .curriculum import (
     Lesson,
     Phase,
     Topic,
+    format_challenge,
     get_lessons_for_topic,
     get_topics_for_phase,
     search_lessons,
@@ -674,10 +675,12 @@ class DSAMentorApp(ctk.CTk):
         self.lesson_title.configure(text=lesson.title)
         self.difficulty_badge.configure(text=lesson.difficulty)
 
-        self._set_readonly_text(self.problem_box, lesson.problem)
+        self._set_readonly_text(self.problem_box, format_challenge(lesson))
         self._set_readonly_text(
             self.concept_box,
-            f"CONCEPT\n{lesson.concept}\n\nREAL-LIFE ANALOGY\n{lesson.real_life}\n\nVISUAL & DRY RUN\n{lesson.visual_dry_run}",
+            f"CONCEPT\n{lesson.concept.replace('`', '')}\n\n"
+            f"REAL-LIFE ANALOGY\n{lesson.real_life.replace('`', '')}\n\n"
+            f"VISUAL & DRY RUN\n{lesson.visual_dry_run.replace('`', '')}",
         )
         self._refresh_hints_box()
         self._render_mastery_and_notes_tab(topic, lesson)
