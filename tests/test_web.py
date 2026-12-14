@@ -50,6 +50,7 @@ def test_web_saas_flow(tmp_path: Path) -> None:
     # GitHub config & connect
     gh_cfg = client.get("/api/github/config").json()
     assert "oauth_enabled" in gh_cfg
+    assert gh_cfg["db_backend"] == "sqlite"
     gh = client.post(
         "/api/github/connect",
         json={"github_repo": "prasannapbhurke/dsa-solutions", "github_token": "tok_test"},

@@ -1,4 +1,4 @@
-"""FastAPI SaaS backend: curriculum, AST review, scaffold, SQLite auth, streak/heatmap, billing, GitHub push."""
+"""FastAPI SaaS backend: curriculum, AST review, scaffold, cloud/local DB, streak/heatmap, billing, GitHub push."""
 
 import base64
 from datetime import date, timedelta
@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import sqlite3
 import subprocess
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +21,7 @@ from pydantic import BaseModel
 from dsa_mentor.curriculum import LESSONS, PHASES, TOPICS, format_challenge
 from dsa_mentor.reviewer import review_code
 from dsa_mentor.scaffold import build_scaffold
+from .db import SaaSDatabase
 
 FREE_PHASES = {"phase1", "phase2"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -51,7 +51,7 @@ class RazorpayVerifyRequest(BaseModel):
 
 
 class GitHubConnectRequest(BaseModel):
-    github_repo: str  # format: owner/repo
+    github_repo: str
     github_token: str = ""
 
 
@@ -75,56 +75,9 @@ def _compute_streak(activity: Dict[str, int]) -> int:
     return streak
 
 
-def _init_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT UNIQUE NOT NULL,
-                salt TEXT NOT NULL,
-                pw_hash TEXT NOT NULL,
-                is_pro INTEGER NOT NULL DEFAULT 0,
-                completed_json TEXT NOT NULL DEFAULT '[]',
-                saved_code_json TEXT NOT NULL DEFAULT '{}',
-                activity_json TEXT NOT NULL DEFAULT '{}',
-                daily_goal INTEGER NOT NULL DEFAULT 3,
-                github_repo TEXT NOT NULL DEFAULT '',
-                github_token TEXT NOT NULL DEFAULT ''
-            )
-            """
-        )
-        # Safe migrations for existing DBs
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "activity_json" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN activity_json TEXT NOT NULL DEFAULT '{}'")
-        if "daily_goal" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN daily_goal INTEGER NOT NULL DEFAULT 3")
-        if "github_repo" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN github_repo TEXT NOT NULL DEFAULT ''")
-        if "github_token" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN github_token TEXT NOT NULL DEFAULT ''")
-
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id)
-            )
-            """
-        )
-
-
-def create_app(db_path: Optional[Path] = None) -> FastAPI:
-    """Create the FastAPI application with an optional custom SQLite DB path."""
-    if db_path is None:
-        if os.getenv("VERCEL"):
-            db_path = Path("/tmp/web_saas.db")
-        else:
-            db_path = Path(__file__).resolve().parent.parent / "data" / "web_saas.db"
-    _init_db(db_path)
+def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = None) -> FastAPI:
+    """Create the FastAPI application backed by SQLite locally or PostgreSQL via DATABASE_URL."""
+    db = SaaSDatabase(db_path=db_path, database_url=database_url)
 
     app = FastAPI(title="Python + DSA Mentor Web SaaS")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -133,13 +86,10 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if not authorization or not authorization.startswith("Bearer "):
             return None
         token = authorization.split(" ", 1)[1].strip()
-        with sqlite3.connect(db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT u.* FROM sessions s JOIN users u ON s.user_id = u.id WHERE s.token = ?",
-                (token,),
-            ).fetchone()
-            return dict(row) if row else None
+        return db.fetchone(
+            "SELECT u.* FROM sessions s JOIN users u ON s.user_id = u.id WHERE s.token = ?",
+            (token,),
+        )
 
     @app.get("/")
     def serve_index() -> FileResponse:
@@ -197,36 +147,26 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         salt = secrets.token_hex(16)
         pw_hash = _hash_password(req.password, salt)
         token = secrets.token_urlsafe(24)
-        with sqlite3.connect(db_path) as conn:
-            try:
-                cur = conn.execute(
-                    "INSERT INTO users (email, salt, pw_hash) VALUES (?, ?, ?)",
-                    (email, salt, pw_hash),
-                )
-                uid = cur.lastrowid
-                conn.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, uid))
-            except sqlite3.IntegrityError:
-                raise HTTPException(status_code=409, detail="Account already exists. Please log in.")
+        uid = db.create_user_and_session(email, salt, pw_hash, token)
+        if uid is None:
+            raise HTTPException(status_code=409, detail="Account already exists. Please log in.")
         return {"token": token, "email": email, "is_pro": False}
 
     @app.post("/api/auth/login")
     def login(req: AuthRequest) -> Dict[str, Any]:
         email = req.email.strip().lower()
-        with sqlite3.connect(db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-            if not row or not hmac.compare_digest(_hash_password(req.password, row["salt"]), row["pw_hash"]):
-                raise HTTPException(status_code=401, detail="Invalid email or password.")
-            token = secrets.token_urlsafe(24)
-            conn.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
+        row = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
+        if not row or not hmac.compare_digest(_hash_password(req.password, row["salt"]), row["pw_hash"]):
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+        token = secrets.token_urlsafe(24)
+        db.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
         return {"token": token, "email": email, "is_pro": bool(row["is_pro"])}
 
     @app.post("/api/auth/logout")
     def logout(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
         if authorization and authorization.startswith("Bearer "):
             token = authorization.split(" ", 1)[1].strip()
-            with sqlite3.connect(db_path) as conn:
-                conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            db.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return {"ok": True}
 
     @app.get("/api/progress")
@@ -263,11 +203,10 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
 
         saved_code = json.loads(user["saved_code_json"])
         saved_code[req.lesson_id] = req.code
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "UPDATE users SET completed_json = ?, saved_code_json = ?, activity_json = ? WHERE id = ?",
-                (json.dumps(sorted(completed)), json.dumps(saved_code), json.dumps(activity), user["id"]),
-            )
+        db.execute(
+            "UPDATE users SET completed_json = ?, saved_code_json = ?, activity_json = ? WHERE id = ?",
+            (json.dumps(sorted(completed)), json.dumps(saved_code), json.dumps(activity), user["id"]),
+        )
         today_key = date.today().isoformat()
         return {
             "ok": True,
@@ -277,7 +216,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             "activity": activity,
         }
 
-    # ---- Billing (Demo + Razorpay + Stripe Webhook) ----
+    # ---- Billing ----
     @app.get("/api/billing/config")
     def billing_config() -> Dict[str, Any]:
         rzp_key = os.getenv("RAZORPAY_KEY_ID", "")
@@ -299,20 +238,17 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, req.razorpay_signature):
             raise HTTPException(status_code=400, detail="Invalid Razorpay payment signature.")
-        with sqlite3.connect(db_path) as conn:
-            conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
+        db.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
         return {"ok": True, "is_pro": True}
 
     @app.post("/api/upgrade")
     def upgrade_to_pro(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
-        """Demo Pro upgrade endpoint when live payment keys are not configured."""
         if not user:
             raise HTTPException(status_code=401, detail="Please sign in first to upgrade.")
-        with sqlite3.connect(db_path) as conn:
-            conn.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
+        db.execute("UPDATE users SET is_pro = 1 WHERE id = ?", (user["id"],))
         return {"ok": True, "is_pro": True}
 
-    # ---- GitHub Web Auto-Push via REST API (local gh CLI fallback + OAuth) ----
+    # ---- GitHub Web Auto-Push ----
     def _local_gh_token() -> str:
         try:
             res = subprocess.run(
@@ -333,6 +269,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         return {
             "oauth_enabled": bool(os.getenv("GITHUB_CLIENT_ID") and os.getenv("GITHUB_CLIENT_SECRET")),
             "local_gh_available": bool(_local_gh_token()),
+            "db_backend": "postgres" if db.is_postgres else "sqlite",
         }
 
     @app.get("/api/github/oauth/login")
@@ -362,13 +299,12 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 info = json.loads(base64.urlsafe_b64decode(state.encode()).decode())
                 sess_tok = info.get("token", "")
                 repo = info.get("repo", "").strip().strip("/")
-                with sqlite3.connect(db_path) as conn:
-                    row = conn.execute("SELECT user_id FROM sessions WHERE token = ?", (sess_tok,)).fetchone()
-                    if row and "/" in repo:
-                        conn.execute(
-                            "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
-                            (repo, gh_tok, row[0]),
-                        )
+                row = db.fetchone("SELECT user_id FROM sessions WHERE token = ?", (sess_tok,))
+                if row and "/" in repo:
+                    db.execute(
+                        "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
+                        (repo, gh_tok, row["user_id"]),
+                    )
             except Exception:
                 pass
         return RedirectResponse("/")
@@ -388,11 +324,10 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                     detail="No token provided and local gh CLI is not signed in. Paste a token or use GitHub OAuth.",
                 )
             tok = "__local_gh__"
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
-                (repo, tok, user["id"]),
-            )
+        db.execute(
+            "UPDATE users SET github_repo = ?, github_token = ? WHERE id = ?",
+            (repo, tok, user["id"]),
+        )
         return {"ok": True, "github_repo": repo}
 
     @app.post("/api/github/push")
