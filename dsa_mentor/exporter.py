@@ -87,7 +87,8 @@ def configure_github_remote(
 
     def _git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", *args], cwd=str(target_dir), capture_output=True, text=True, timeout=15
+            ["git", *args], cwd=str(target_dir), capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     if not (target_dir / ".git").exists():
@@ -131,6 +132,7 @@ def auto_push_to_github(
             capture_output=True,
             text=True,
             timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
     if not (git_root / ".git").exists():
