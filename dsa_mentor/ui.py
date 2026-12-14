@@ -381,8 +381,20 @@ class DSAMentorApp(ctk.CTk):
         )
         self.code_editor.grid(row=0, column=1, sticky="nsew")
         self.code_editor.bind("<Tab>", self._insert_tab_spaces)
+        self.code_editor.bind("<Shift-Tab>", self._unindent_line)
         self.code_editor.bind("<Return>", self._auto_indent_return)
         self.code_editor.bind("<Control-Return>", lambda _e: (self._run_tests(), "break")[1])
+        self.code_editor.bind("<Control-r>", lambda _e: (self._run_custom(), "break")[1])
+        self.code_editor.bind("<Control-R>", lambda _e: (self._run_custom(), "break")[1])
+        self.code_editor.bind("<Control-Shift-Z>", self._redo_edit)
+        self.code_editor.bind("<Control-Shift-z>", self._redo_edit)
+        self.code_editor.bind("<Control-y>", self._redo_edit)
+        self.code_editor.bind("<Control-Y>", self._redo_edit)
+        self.code_editor.bind("<Control-slash>", self._toggle_comment)
+        self.code_editor.bind("<Control-d>", self._duplicate_line)
+        self.code_editor.bind("<Control-D>", self._duplicate_line)
+        self.code_editor.bind("<Control-equal>", lambda _e: (self._change_font(1), "break")[1])
+        self.code_editor.bind("<Control-minus>", lambda _e: (self._change_font(-1), "break")[1])
         self.code_editor.bind("<KeyRelease>", self._on_code_modified)
         self.code_editor.bind("<MouseWheel>", lambda _e: self.after(10, self._update_line_numbers))
 
@@ -786,6 +798,52 @@ class DSAMentorApp(ctk.CTk):
 
     def _insert_tab_spaces(self, _event: tk.Event) -> str:
         self.code_editor.insert("insert", "    ")
+        self._update_line_numbers()
+        return "break"
+
+    def _unindent_line(self, _event: tk.Event) -> str:
+        """Remove up to 4 leading spaces from the current line (Shift+Tab)."""
+        line_start = self.code_editor.index("insert linestart")
+        line_end = self.code_editor.index("insert lineend")
+        text = self.code_editor.get(line_start, line_end)
+        spaces = len(text) - len(text.lstrip(" "))
+        remove = min(4, spaces)
+        if remove > 0:
+            self.code_editor.delete(line_start, f"{line_start} + {remove} chars")
+            self._update_line_numbers()
+        return "break"
+
+    def _redo_edit(self, _event: tk.Event) -> str:
+        """Redo last undone edit (Ctrl+Shift+Z / Ctrl+Y)."""
+        try:
+            self.code_editor.edit_redo()
+            self._update_line_numbers()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _toggle_comment(self, _event: tk.Event) -> str:
+        """Toggle '# ' comment on the current line (Ctrl+/)."""
+        line_start = self.code_editor.index("insert linestart")
+        line_end = self.code_editor.index("insert lineend")
+        text = self.code_editor.get(line_start, line_end)
+        if text.lstrip().startswith("# "):
+            idx = text.find("# ")
+            self.code_editor.delete(f"{line_start} + {idx} chars", f"{line_start} + {idx + 2} chars")
+        elif text.lstrip().startswith("#"):
+            idx = text.find("#")
+            self.code_editor.delete(f"{line_start} + {idx} chars", f"{line_start} + {idx + 1} chars")
+        else:
+            self.code_editor.insert(line_start, "# ")
+        self._update_line_numbers()
+        return "break"
+
+    def _duplicate_line(self, _event: tk.Event) -> str:
+        """Duplicate the current line below (Ctrl+D)."""
+        line_start = self.code_editor.index("insert linestart")
+        line_end = self.code_editor.index("insert lineend")
+        text = self.code_editor.get(line_start, line_end)
+        self.code_editor.insert(line_end, "\n" + text)
         self._update_line_numbers()
         return "break"
 

@@ -48,6 +48,13 @@ function initMonacoEditor() {
       insertSpaces: true,
     });
     monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => $("btn-check").click());
+    monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => $("btn-run").click());
+    monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyZ, () => {
+      monacoEditor.trigger("keyboard", "redo", null);
+    });
+    monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD, () => {
+      monacoEditor.trigger("keyboard", "editor.action.copyLinesDownAction", null);
+    });
   });
 }
 
