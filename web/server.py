@@ -80,7 +80,8 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
     db = SaaSDatabase(db_path=db_path, database_url=database_url)
 
     app = FastAPI(title="Python + DSA Mentor Web SaaS")
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def _get_user(authorization: Optional[str] = Header(default=None)) -> Optional[Dict[str, Any]]:
         if not authorization or not authorization.startswith("Bearer "):

@@ -25,7 +25,14 @@ class SaaSDatabase:
             else:
                 db_path = Path(__file__).resolve().parent.parent / "data" / "web_saas.db"
         self.db_path = db_path
-        self.init_schema()
+        self.db_error: str = ""
+        try:
+            self.init_schema()
+        except Exception as exc:
+            # Fall back to local/tmp SQLite so the app never 500s on cold start if Postgres is unreachable
+            self.db_error = str(exc)
+            self.is_postgres = False
+            self.init_schema()
 
     def _connect(self) -> Any:
         if self.is_postgres:
