@@ -12,7 +12,7 @@ import secrets
 import subprocess
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -169,6 +169,77 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
             token = authorization.split(" ", 1)[1].strip()
             db.execute("DELETE FROM sessions WHERE token = ?", (token,))
         return {"ok": True}
+
+    @app.get("/api/auth/config")
+    def auth_config() -> Dict[str, Any]:
+        return {
+            "google_enabled": bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET")),
+        }
+
+    def _google_redirect_uri(request: Request) -> str:
+        uri = str(request.url_for("google_callback"))
+        if request.headers.get("x-forwarded-proto") == "https" and uri.startswith("http://"):
+            uri = "https://" + uri[len("http://"):]
+        return uri
+
+    @app.get("/api/auth/google/login")
+    def google_login(request: Request) -> RedirectResponse:
+        client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+        if not client_id:
+            raise HTTPException(status_code=400, detail="GOOGLE_CLIENT_ID not configured.")
+        redirect_uri = _google_redirect_uri(request)
+        from urllib.parse import urlencode
+        params = urlencode({
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "access_type": "online",
+            "prompt": "select_account",
+        })
+        return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+    @app.get("/api/auth/google/callback", name="google_callback")
+    async def google_callback(code: str, request: Request) -> RedirectResponse:
+        client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+        client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "")
+        if not client_id or not client_secret:
+            raise HTTPException(status_code=400, detail="Google OAuth not configured.")
+        redirect_uri = _google_redirect_uri(request)
+        async with httpx.AsyncClient(timeout=15) as client:
+            tok_res = await client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+            access_token = tok_res.json().get("access_token", "")
+            if not access_token:
+                return RedirectResponse("/?auth_error=Google+login+failed")
+            user_res = await client.get(
+                "https://www.googleapis.com/oauth2/v2/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            email = user_res.json().get("email", "").strip().lower()
+        if not email:
+            return RedirectResponse("/?auth_error=No+email+from+Google")
+
+        row = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
+        token = secrets.token_urlsafe(24)
+        is_pro = False
+        if row:
+            db.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
+            is_pro = bool(row["is_pro"])
+        else:
+            db.create_user_and_session(email, "google_oauth", secrets.token_hex(32), token)
+
+        from urllib.parse import urlencode
+        q = urlencode({"oauth_token": token, "oauth_email": email, "oauth_pro": "1" if is_pro else "0"})
+        return RedirectResponse(f"/?{q}")
 
     @app.get("/api/progress")
     def get_progress(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:

@@ -49,6 +49,7 @@ body {
 .btn-success { background: #16a34a; }
 .btn-secondary { background: #475569; }
 .btn-pro { background: #7c3aed; }
+.btn-google { background: #ea4335; width: 100%; margin-bottom: 6px; }
 .btn:hover { opacity: 0.92; }
 
 .workspace {

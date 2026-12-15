@@ -476,7 +476,14 @@ document.querySelectorAll(".tab").forEach((t) => {
 });
 
 // Modals
-$("btn-auth").onclick = () => $("auth-modal").classList.remove("hidden");
+$("btn-auth").onclick = async () => {
+  try {
+    const cfg = await (await fetch("/api/auth/config")).json();
+    $("btn-google-login").classList.toggle("hidden", !cfg.google_enabled);
+  } catch {}
+  $("auth-modal").classList.remove("hidden");
+};
+$("btn-google-login").onclick = () => { window.location.href = "/api/auth/google/login"; };
 $("btn-auth-close").onclick = () => $("auth-modal").classList.add("hidden");
 $("btn-upgrade").onclick = () => $("upgrade-modal").classList.remove("hidden");
 $("btn-upgrade-close").onclick = () => $("upgrade-modal").classList.add("hidden");
@@ -551,6 +558,16 @@ $("btn-activate-pro").onclick = async () => {
 };
 
 (async () => {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("oauth_token")) {
+    authToken = params.get("oauth_token");
+    userEmail = params.get("oauth_email") || "";
+    isPro = params.get("oauth_pro") === "1";
+    localStorage.setItem("dsa_token", authToken);
+    localStorage.setItem("dsa_email", userEmail);
+    localStorage.setItem("dsa_pro", isPro ? "1" : "0");
+    window.history.replaceState({}, "", "/");
+  }
   initMonacoEditor();
   await syncFromServer();
   updateAuthUI();

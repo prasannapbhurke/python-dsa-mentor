@@ -78,3 +78,6 @@ def test_web_saas_flow(tmp_path: Path) -> None:
     out = client.post("/api/auth/logout", headers=headers)
     assert out.status_code == 200
     assert client.get("/api/progress", headers=headers).status_code == 401
+
+    # 7. Google OAuth config check
+    assert client.get("/api/auth/config").json()["google_enabled"] is False
