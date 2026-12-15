@@ -75,6 +75,15 @@ def _compute_streak(activity: Dict[str, int]) -> int:
     return streak
 
 
+def _is_email_allowed(email: str) -> bool:
+    """Return True if ALLOWED_EMAILS is unset or email is in the comma-separated allowlist."""
+    raw = os.getenv("ALLOWED_EMAILS", "").strip()
+    if not raw:
+        return True
+    allowed = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    return email.strip().lower() in allowed
+
+
 def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = None) -> FastAPI:
     """Create the FastAPI application backed by SQLite locally or PostgreSQL via DATABASE_URL."""
     db = SaaSDatabase(db_path=db_path, database_url=database_url)
@@ -98,6 +107,7 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
 
     @app.get("/api/curriculum")
     def get_curriculum(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
+        invite_only = bool(os.getenv("ALLOWED_EMAILS", "").strip())
         is_pro_user = bool(user and user["is_pro"])
         return {
             "phases": [{"id": p.id, "title": p.title, "weeks": p.weeks, "goal": p.goal} for p in PHASES],
@@ -111,14 +121,14 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
                     "title": l.title,
                     "difficulty": l.difficulty,
                     "is_pro": l.phase_id not in FREE_PHASES,
-                    "locked": (l.phase_id not in FREE_PHASES) and not is_pro_user,
+                    "locked": (invite_only and user is None) or ((l.phase_id not in FREE_PHASES) and not is_pro_user),
                     "concept": l.concept.replace("`", ""),
                     "real_life": l.real_life.replace("`", ""),
                     "visual_dry_run": l.visual_dry_run.replace("`", ""),
                     "problem": format_challenge(l),
                     "starter_code": l.starter_code,
                     "hints": l.hints,
-                    "solution": l.solution if (l.phase_id in FREE_PHASES or is_pro_user) else "",
+                    "solution": l.solution if ((not invite_only or user is not None) and (l.phase_id in FREE_PHASES or is_pro_user)) else "",
                     "test_cases": [
                         {"stdin": tc.stdin, "expected": tc.expected, "description": tc.description}
                         for tc in l.test_cases
@@ -145,6 +155,8 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
         email = req.email.strip().lower()
         if "@" not in email or len(req.password) < 4:
             raise HTTPException(status_code=400, detail="Valid email and password (4+ chars) required.")
+        if not _is_email_allowed(email):
+            raise HTTPException(status_code=403, detail="Access Denied: This app is invite-only.")
         salt = secrets.token_hex(16)
         pw_hash = _hash_password(req.password, salt)
         token = secrets.token_urlsafe(24)
@@ -156,10 +168,14 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
     @app.post("/api/auth/login")
     def login(req: AuthRequest) -> Dict[str, Any]:
         email = req.email.strip().lower()
+        if not _is_email_allowed(email):
+            raise HTTPException(status_code=403, detail="Access Denied: This app is invite-only.")
         row = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
         if not row or not hmac.compare_digest(_hash_password(req.password, row["salt"]), row["pw_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
         token = secrets.token_urlsafe(24)
+        # Single-session lock: invalidate previous sessions on other devices
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
         db.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
         return {"token": token, "email": email, "is_pro": bool(row["is_pro"])}
 
@@ -227,11 +243,14 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
             email = user_res.json().get("email", "").strip().lower()
         if not email:
             return RedirectResponse("/?auth_error=No+email+from+Google")
+        if not _is_email_allowed(email):
+            return RedirectResponse("/?auth_error=Access+Denied:+Invite+Only")
 
         row = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
         token = secrets.token_urlsafe(24)
         is_pro = False
         if row:
+            db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
             db.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
             is_pro = bool(row["is_pro"])
         else:

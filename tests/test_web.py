@@ -81,3 +81,30 @@ def test_web_saas_flow(tmp_path: Path) -> None:
 
     # 7. Google OAuth config check
     assert client.get("/api/auth/config").json()["google_enabled"] is False
+
+
+def test_invite_only_allowlist_and_single_session(tmp_path: Path, monkeypatch) -> None:
+    """ALLOWED_EMAILS should block strangers and login should invalidate old sessions."""
+    monkeypatch.setenv("ALLOWED_EMAILS", "friend1@example.com, friend2@example.com")
+    app = create_app(db_path=tmp_path / "invite.db")
+    client = TestClient(app)
+
+    # Guest sees all lessons locked when ALLOWED_EMAILS is active
+    guest_cur = client.get("/api/curriculum").json()
+    assert guest_cur["lessons"][0]["locked"] is True
+
+    # Stranger blocked with 403
+    bad = client.post("/api/auth/register", json={"email": "stranger@example.com", "password": "pass"})
+    assert bad.status_code == 403
+
+    # Approved friend succeeds
+    ok = client.post("/api/auth/register", json={"email": "friend1@example.com", "password": "pass"})
+    assert ok.status_code == 200
+    tok1 = ok.json()["token"]
+
+    # Second login on another device kicks out tok1
+    ok2 = client.post("/api/auth/login", json={"email": "friend1@example.com", "password": "pass"})
+    assert ok2.status_code == 200
+    tok2 = ok2.json()["token"]
+    assert client.get("/api/progress", headers={"Authorization": f"Bearer {tok1}"}).status_code == 401
+    assert client.get("/api/progress", headers={"Authorization": f"Bearer {tok2}"}).status_code == 200

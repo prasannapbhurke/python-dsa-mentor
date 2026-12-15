@@ -93,6 +93,8 @@ async function syncFromServer() {
   if (!res.ok) {
     authToken = "";
     localStorage.removeItem("dsa_token");
+    $("auth-error").textContent = "Session expired or signed in on another device.";
+    $("auth-modal").classList.remove("hidden");
     return;
   }
   const data = await res.json();
@@ -188,7 +190,12 @@ function selectLesson(id) {
   const l = curriculum.lessons.find((x) => x.id === id);
   if (!l) return;
   if (l.locked) {
-    $("upgrade-modal").classList.remove("hidden");
+    if (!authToken) {
+      $("auth-error").textContent = "Please sign in with an approved email to continue.";
+      $("auth-modal").classList.remove("hidden");
+    } else {
+      $("upgrade-modal").classList.remove("hidden");
+    }
     return;
   }
   currentLesson = l;
@@ -559,6 +566,7 @@ $("btn-activate-pro").onclick = async () => {
 
 (async () => {
   const params = new URLSearchParams(window.location.search);
+  const authErr = params.get("auth_error");
   if (params.get("oauth_token")) {
     authToken = params.get("oauth_token");
     userEmail = params.get("oauth_email") || "";
@@ -567,6 +575,10 @@ $("btn-activate-pro").onclick = async () => {
     localStorage.setItem("dsa_email", userEmail);
     localStorage.setItem("dsa_pro", isPro ? "1" : "0");
     window.history.replaceState({}, "", "/");
+  } else if (authErr) {
+    window.history.replaceState({}, "", "/");
+    $("auth-error").textContent = authErr;
+    $("auth-modal").classList.remove("hidden");
   }
   initMonacoEditor();
   await syncFromServer();
