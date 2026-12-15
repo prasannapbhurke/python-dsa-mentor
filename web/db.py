@@ -69,6 +69,7 @@ class SaaSDatabase:
                         salt TEXT NOT NULL,
                         pw_hash TEXT NOT NULL,
                         is_pro INTEGER NOT NULL DEFAULT 0,
+                        is_approved INTEGER NOT NULL DEFAULT 0,
                         completed_json TEXT NOT NULL DEFAULT '[]',
                         saved_code_json TEXT NOT NULL DEFAULT '{}',
                         activity_json TEXT NOT NULL DEFAULT '{}',
@@ -95,6 +96,7 @@ class SaaSDatabase:
                         salt TEXT NOT NULL,
                         pw_hash TEXT NOT NULL,
                         is_pro INTEGER NOT NULL DEFAULT 0,
+                        is_approved INTEGER NOT NULL DEFAULT 0,
                         completed_json TEXT NOT NULL DEFAULT '[]',
                         saved_code_json TEXT NOT NULL DEFAULT '{}',
                         activity_json TEXT NOT NULL DEFAULT '{}',
@@ -113,6 +115,8 @@ class SaaSDatabase:
                     cur.execute("ALTER TABLE users ADD COLUMN github_repo TEXT NOT NULL DEFAULT ''")
                 if "github_token" not in cols:
                     cur.execute("ALTER TABLE users ADD COLUMN github_token TEXT NOT NULL DEFAULT ''")
+                if "is_approved" not in cols:
+                    cur.execute("ALTER TABLE users ADD COLUMN is_approved INTEGER NOT NULL DEFAULT 0")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS sessions (

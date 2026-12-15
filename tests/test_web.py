@@ -108,3 +108,37 @@ def test_invite_only_allowlist_and_single_session(tmp_path: Path, monkeypatch) -
     tok2 = ok2.json()["token"]
     assert client.get("/api/progress", headers={"Authorization": f"Bearer {tok1}"}).status_code == 401
     assert client.get("/api/progress", headers={"Authorization": f"Bearer {tok2}"}).status_code == 200
+
+
+def test_email_approval_workflow(tmp_path: Path, monkeypatch) -> None:
+    """When ADMIN_EMAIL is set, new users require 1-click approval before login succeeds."""
+    import web.server as srv
+
+    monkeypatch.setenv("ADMIN_EMAIL", "owner@example.com")
+    monkeypatch.setenv("APPROVAL_SECRET", "test-secret")
+    sent = []
+    monkeypatch.setattr(srv, "_send_approval_email", lambda u, a, d: sent.append((u, a, d)))
+
+    app = create_app(db_path=tmp_path / "approval.db")
+    client = TestClient(app)
+
+    # Admin logs in without needing approval
+    adm = client.post("/api/auth/register", json={"email": "owner@example.com", "password": "pass"})
+    assert adm.status_code == 200
+
+    # Friend registers -> 403 Pending Approval + email sent
+    fr = client.post("/api/auth/register", json={"email": "friend@example.com", "password": "pass"})
+    assert fr.status_code == 403
+    assert "Pending Approval" in fr.json()["detail"]
+    assert len(sent) == 1
+    _user, approve_url, deny_url = sent[0]
+
+    # Clicking Approve link unlocks friend
+    app_path = "/" + approve_url.split("://", 1)[1].split("/", 1)[1]
+    assert client.get(app_path).status_code == 200
+    assert client.post("/api/auth/login", json={"email": "friend@example.com", "password": "pass"}).status_code == 200
+
+    # Clicking Deny link revokes friend
+    den_path = "/" + deny_url.split("://", 1)[1].split("/", 1)[1]
+    assert client.get(den_path).status_code == 200
+    assert client.post("/api/auth/login", json={"email": "friend@example.com", "password": "pass"}).status_code == 403

@@ -2,6 +2,7 @@
 
 import base64
 from datetime import date, timedelta
+from email.message import EmailMessage
 import hashlib
 import hmac
 import json
@@ -9,11 +10,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import smtplib
 import subprocess
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
@@ -84,6 +86,56 @@ def _is_email_allowed(email: str) -> bool:
     return email.strip().lower() in allowed
 
 
+def _sign_approval(email: str, action: str) -> str:
+    secret = os.getenv("APPROVAL_SECRET", "dsa-mentor-approval-secret")
+    msg = f"{action}:{email.strip().lower()}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def _send_approval_email(user_email: str, approve_url: str, deny_url: str) -> None:
+    """Send 1-click Approve/Deny email to ADMIN_EMAIL via Resend or Gmail SMTP."""
+    admin = os.getenv("ADMIN_EMAIL", "").strip()
+    if not admin:
+        return
+    subject = f"[Python + DSA Mentor] Login Approval Request: {user_email}"
+    html = (
+        f"<h3>New Login Request</h3>"
+        f"<p><b>{user_email}</b> wants to access Python + DSA Mentor.</p>"
+        f"<p><a href='{approve_url}' style='padding:10px 18px;background:#16a34a;color:#fff;"
+        f"text-decoration:none;border-radius:6px;font-weight:bold;'>Approve User</a> &nbsp; "
+        f"<a href='{deny_url}' style='padding:10px 18px;background:#dc2626;color:#fff;"
+        f"text-decoration:none;border-radius:6px;font-weight:bold;'>Deny / Revoke</a></p>"
+    )
+    resend_key = os.getenv("RESEND_API_KEY", "").strip()
+    if resend_key:
+        try:
+            httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}"},
+                json={"from": "onboarding@resend.dev", "to": [admin], "subject": subject, "html": html},
+                timeout=10,
+            )
+            return
+        except Exception:
+            pass
+
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    if smtp_user and smtp_pass:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = smtp_user
+        msg["To"] = admin
+        msg.set_content(f"{user_email} requested access.\nApprove: {approve_url}\nDeny: {deny_url}")
+        msg.add_alternative(html, subtype="html")
+        try:
+            with smtplib.SMTP_SSL(os.getenv("SMTP_HOST", "smtp.gmail.com"), 465, timeout=10) as srv:
+                srv.login(smtp_user, smtp_pass)
+                srv.send_message(msg)
+        except Exception:
+            pass
+
+
 def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = None) -> FastAPI:
     """Create the FastAPI application backed by SQLite locally or PostgreSQL via DATABASE_URL."""
     db = SaaSDatabase(db_path=db_path, database_url=database_url)
@@ -107,7 +159,7 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
 
     @app.get("/api/curriculum")
     def get_curriculum(user: Optional[Dict[str, Any]] = Depends(_get_user)) -> Dict[str, Any]:
-        invite_only = bool(os.getenv("ALLOWED_EMAILS", "").strip())
+        invite_only = bool(os.getenv("ALLOWED_EMAILS", "").strip() or os.getenv("ADMIN_EMAIL", "").strip())
         is_pro_user = bool(user and user["is_pro"])
         return {
             "phases": [{"id": p.id, "title": p.title, "weeks": p.weeks, "goal": p.goal} for p in PHASES],
@@ -150,8 +202,48 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
             raise HTTPException(status_code=404, detail="Lesson not found")
         return {"scaffold": build_scaffold(lesson)}
 
+    def _base_url(request: Request) -> str:
+        base = str(request.base_url).rstrip("/")
+        if request.headers.get("x-forwarded-proto") == "https" and base.startswith("http://"):
+            base = "https://" + base[len("http://"):]
+        return base
+
+    def _request_admin_approval(email: str, request: Request) -> None:
+        from urllib.parse import urlencode
+        base = _base_url(request)
+        app_q = urlencode({"email": email, "sig": _sign_approval(email, "approve")})
+        den_q = urlencode({"email": email, "sig": _sign_approval(email, "deny")})
+        _send_approval_email(email, f"{base}/api/admin/approve?{app_q}", f"{base}/api/admin/deny?{den_q}")
+
+    def _needs_approval(email: str, is_approved: int) -> bool:
+        admin = os.getenv("ADMIN_EMAIL", "").strip().lower()
+        if not admin:
+            return False
+        if email.strip().lower() == admin:
+            return False
+        return not bool(is_approved)
+
+    @app.get("/api/admin/approve")
+    def admin_approve(email: str, sig: str) -> HTMLResponse:
+        em = email.strip().lower()
+        if not hmac.compare_digest(sig, _sign_approval(em, "approve")):
+            raise HTTPException(status_code=403, detail="Invalid approval signature.")
+        db.execute("UPDATE users SET is_approved = 1 WHERE email = ?", (em,))
+        return HTMLResponse(f"<h2>Approved!</h2><p><b>{em}</b> can now log in to Python + DSA Mentor.</p>")
+
+    @app.get("/api/admin/deny")
+    def admin_deny(email: str, sig: str) -> HTMLResponse:
+        em = email.strip().lower()
+        if not hmac.compare_digest(sig, _sign_approval(em, "deny")):
+            raise HTTPException(status_code=403, detail="Invalid deny signature.")
+        row = db.fetchone("SELECT id FROM users WHERE email = ?", (em,))
+        if row:
+            db.execute("UPDATE users SET is_approved = 0 WHERE id = ?", (row["id"],))
+            db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+        return HTMLResponse(f"<h2>Denied / Revoked</h2><p><b>{em}</b> cannot access Python + DSA Mentor.</p>")
+
     @app.post("/api/auth/register")
-    def register(req: AuthRequest) -> Dict[str, Any]:
+    def register(req: AuthRequest, request: Request) -> Dict[str, Any]:
         email = req.email.strip().lower()
         if "@" not in email or len(req.password) < 4:
             raise HTTPException(status_code=400, detail="Valid email and password (4+ chars) required.")
@@ -163,16 +255,29 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
         uid = db.create_user_and_session(email, salt, pw_hash, token)
         if uid is None:
             raise HTTPException(status_code=409, detail="Account already exists. Please log in.")
+        if _needs_approval(email, 0):
+            db.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+            _request_admin_approval(email, request)
+            raise HTTPException(
+                status_code=403,
+                detail="Pending Approval: An approval request has been sent to the owner's email.",
+            )
         return {"token": token, "email": email, "is_pro": False}
 
     @app.post("/api/auth/login")
-    def login(req: AuthRequest) -> Dict[str, Any]:
+    def login(req: AuthRequest, request: Request) -> Dict[str, Any]:
         email = req.email.strip().lower()
         if not _is_email_allowed(email):
             raise HTTPException(status_code=403, detail="Access Denied: This app is invite-only.")
         row = db.fetchone("SELECT * FROM users WHERE email = ?", (email,))
         if not row or not hmac.compare_digest(_hash_password(req.password, row["salt"]), row["pw_hash"]):
             raise HTTPException(status_code=401, detail="Invalid email or password.")
+        if _needs_approval(email, row.get("is_approved", 0)):
+            _request_admin_approval(email, request)
+            raise HTTPException(
+                status_code=403,
+                detail="Pending Approval: An approval request has been sent to the owner's email.",
+            )
         token = secrets.token_urlsafe(24)
         # Single-session lock: invalidate previous sessions on other devices
         db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
@@ -250,11 +355,18 @@ def create_app(db_path: Optional[Path] = None, database_url: Optional[str] = Non
         token = secrets.token_urlsafe(24)
         is_pro = False
         if row:
+            if _needs_approval(email, row.get("is_approved", 0)):
+                _request_admin_approval(email, request)
+                return RedirectResponse("/?auth_error=Pending+Approval:+Request+sent+to+owner+email")
             db.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
             db.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, row["id"]))
             is_pro = bool(row["is_pro"])
         else:
-            db.create_user_and_session(email, "google_oauth", secrets.token_hex(32), token)
+            uid = db.create_user_and_session(email, "google_oauth", secrets.token_hex(32), token)
+            if _needs_approval(email, 0) and uid is not None:
+                db.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                _request_admin_approval(email, request)
+                return RedirectResponse("/?auth_error=Pending+Approval:+Request+sent+to+owner+email")
 
         from urllib.parse import urlencode
         q = urlencode({"oauth_token": token, "oauth_email": email, "oauth_pro": "1" if is_pro else "0"})
